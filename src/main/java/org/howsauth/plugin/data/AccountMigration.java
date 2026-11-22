@@ -77,7 +77,7 @@ final class AccountMigration {
     boolean migrateToPremiumInheritingTarget(UUID offlineUuid, UUID premiumUuid, String name, String properties) {
         PlayerData offline = manager.cached(offlineUuid);
         PlayerData target = manager.cached(premiumUuid);
-        if (offline == null || target == null || !target.premium()) return false;
+        if (offline == null || target == null) return false;
         if (Debug.on()) {
             Debug.log("db", "migrate offline->premium (inherit target): %s", name);
         }

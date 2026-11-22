@@ -25,12 +25,10 @@ public final class DataService {
     private final PlayerDataManager dataManager;
     private final ConfigManager configManager;
 
-    // 离线确认缓存：ip + "|" + name(小写) -> 到期时间戳（毫秒）
-    // 命中后跳过正版验证，直接走离线登录流程
-    private final Map<String, Long> offlineConfirmed = new ConcurrentHashMap<>();
-    // 正版密码回退标记：ip + "|" + name(小写) -> 到期时间戳（毫秒）
-    // 正版验证失败后记录，玩家重连时命中则跳过正版验证、以正版 UUID 进入并用密码登录
-    private final Map<String, Long> premiumFallbackConfirmed = new ConcurrentHashMap<>();
+    // 离线确认缓存：命中后跳过正版验证，直接走离线登录流程
+    private final ExpiryCache offlineConfirmed = new ExpiryCache();
+    // 正版密码回退标记：命中后跳过正版验证，以正版 UUID 进入并用密码登录
+    private final ExpiryCache premiumFallbackConfirmed = new ExpiryCache();
 
     public DataService(PlayerDataManager dataManager, ConfigManager configManager) {
         this.dataManager = dataManager;
@@ -114,16 +112,12 @@ public final class DataService {
      * 标记离线确认：该 IP + 名 在有效期内重连时跳过正版验证。
      */
     public void markOfflineConfirmed(String ip, String name) {
-        offlineConfirmed.put(cacheKey(ip, name),
-                System.currentTimeMillis() + configManager.premium().crackerCacheSeconds() * 1000L);
-        enforceCap(offlineConfirmed);
+        offlineConfirmed.mark(ip, name, configManager.premium().crackerCacheSeconds());
     }
 
-    /**
-     * 检查离线确认标记是否有效。
-     */
+    /** 检查离线确认标记是否有效。 */
     public boolean isOfflineConfirmed(String ip, String name) {
-        return isCacheValid(offlineConfirmed, ip, name);
+        return offlineConfirmed.isValid(ip, name);
     }
 
     /**
@@ -132,60 +126,68 @@ public final class DataService {
      * 用于正版玩家使用离线启动器（无法完成加密握手）或正版验证失败放行的场景。
      */
     public void markPremiumFallbackConfirmed(String ip, String name) {
-        premiumFallbackConfirmed.put(cacheKey(ip, name),
-                System.currentTimeMillis() + configManager.premium().fallbackCacheSeconds() * 1000L);
-        enforceCap(premiumFallbackConfirmed);
+        premiumFallbackConfirmed.mark(ip, name, configManager.premium().fallbackCacheSeconds());
     }
 
-    /**
-     * 检查正版验证回退标记是否有效。
-     */
+    /** 检查正版验证回退标记是否有效。 */
     public boolean isPremiumFallbackConfirmed(String ip, String name) {
-        return isCacheValid(premiumFallbackConfirmed, ip, name);
+        return premiumFallbackConfirmed.isValid(ip, name);
     }
 
-    /**
-     * 清除正版验证回退标记（正版验证成功后调用，确保下次优先走正常正版验证免密登录）。
-     */
+    /** 清除正版验证回退标记（正版验证成功后调用，确保下次优先走正常正版验证免密登录）。 */
     public void clearPremiumFallbackConfirmed(String ip, String name) {
-        premiumFallbackConfirmed.remove(cacheKey(ip, name));
+        premiumFallbackConfirmed.remove(ip, name);
     }
 
     private static String cacheKey(String ip, String name) {
         return ip + "|" + name.toLowerCase();
     }
 
-    /** 检查缓存标记是否有效：未命中或已过期返回 false，过期时顺带清理 */
-    private static boolean isCacheValid(Map<String, Long> map, String ip, String name) {
-        String key = cacheKey(ip, name);
-        Long expire = map.get(key);
-        if (expire == null) return false;
-        if (System.currentTimeMillis() > expire) {
-            map.remove(key);
-            return false;
-        }
-        return true;
-    }
-
     /**
-     * 强制缓存容量不超过配置的硬上限（premium.cache-cap）。
-     * 攻击者可用不同 name+IP 组合高频触发标记并持续刷新，使过期清理永不到达，
-     * 导致 Map 无限增长。故超限时先清理已过期项，仍超限则按到期时间升序逐出多余项
-     * （最早到期 = 最不必需保留）。仅在标记写入时调用，超限场景下 O(n log n)，正常路径零开销。
+     * IP + 名 的短时标记缓存：离线确认与正版回退共用同一套过期、清理与容量控制。
+     * 仅写入时做容量控制；正常查询为 O(1)。
      */
-    private void enforceCap(Map<String, Long> map) {
-        int cap = configManager.premium().cacheCap();
-        if (cap <= 0 || map.size() <= cap) return;
-        long now = System.currentTimeMillis();
-        // 先清已过期项
-        map.entrySet().removeIf(e -> e.getValue() <= now);
-        // 仍超限：按到期时间排序，逐出最早到期的多余项
-        if (map.size() > cap) {
-            List<Map.Entry<String, Long>> byExpiry = map.entrySet().stream()
-                    .sorted(Map.Entry.comparingByValue())
-                    .toList();
-            for (int i = 0; i < byExpiry.size() - cap; i++) {
-                map.remove(byExpiry.get(i).getKey());
+    private final class ExpiryCache {
+        private final Map<String, Long> entries = new ConcurrentHashMap<>();
+
+        void mark(String ip, String name, int ttlSeconds) {
+            entries.put(cacheKey(ip, name),
+                    System.currentTimeMillis() + Math.max(0, ttlSeconds) * 1000L);
+            enforceCap();
+        }
+
+        boolean isValid(String ip, String name) {
+            String key = cacheKey(ip, name);
+            Long expire = entries.get(key);
+            if (expire == null) return false;
+            if (System.currentTimeMillis() > expire) {
+                entries.remove(key);
+                return false;
+            }
+            return true;
+        }
+
+        void remove(String ip, String name) {
+            entries.remove(cacheKey(ip, name));
+        }
+
+        /**
+         * 强制容量不超过 premium.cache-cap。
+         * 攻击者可用不同 name+IP 组合高频触发标记并持续刷新，使过期清理永不到达，
+         * 导致 Map 无限增长。故超限时先清理已过期项，仍超限则按到期时间升序逐出多余项。
+         */
+        private void enforceCap() {
+            int cap = configManager.premium().cacheCap();
+            if (cap <= 0 || entries.size() <= cap) return;
+            long now = System.currentTimeMillis();
+            entries.entrySet().removeIf(e -> e.getValue() <= now);
+            if (entries.size() > cap) {
+                List<Map.Entry<String, Long>> byExpiry = entries.entrySet().stream()
+                        .sorted(Map.Entry.comparingByValue())
+                        .toList();
+                for (int i = 0; i < byExpiry.size() - cap; i++) {
+                    entries.remove(byExpiry.get(i).getKey());
+                }
             }
         }
     }

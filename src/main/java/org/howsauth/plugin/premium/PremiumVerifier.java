@@ -6,6 +6,7 @@ import org.howsauth.plugin.OfflineUuids;
 import org.howsauth.plugin.Debug;
 import org.howsauth.plugin.HowSAuth;
 import org.howsauth.plugin.I18n;
+import org.howsauth.plugin.auth.UpgradeConflictService;
 import org.howsauth.plugin.data.PlayerData;
 import org.howsauth.plugin.data.PlayerDataManager;
 
@@ -104,6 +105,14 @@ final class PremiumVerifier {
             handler.proceedWithLogin(channel, user, session, premiumData.uuid(), username, premiumData.properties());
             return;
         }
+        // 新玩家首次正版验证失败：记录离线确认，重连时跳过正版验证并允许注册。
+        // 已注册正版/离线账号不在此分支，避免影响其账号定位。
+        if (!session.premiumAccount() && !session.isUpgradeAttempt()) {
+            dataService.markOfflineConfirmed(session.ip(), username);
+            if (Debug.on()) {
+                Debug.log("premium", "mark offline confirmed for %s after failed verification", username);
+            }
+        }
         // 否则踢出（发送 Disconnect 并兜底关闭连接）
         if (Debug.on()) {
             Debug.log("premium", "kick %s: premium verification failed", username);
@@ -116,29 +125,24 @@ final class PremiumVerifier {
                                 UUID uuid, String properties) {
         // 12. 保存正版数据（异步落盘）
         if (session.isUpgradeAttempt()) {
-            var request = plugin.accounts().getUpgradeRequest(session.offlineUuid());
-            boolean inheritTarget = request != null && request.inherit();
-            if (inheritTarget) {
-                // 指定正版账号升级：保留目标账号原有数据，不把离线数据/原版文件覆盖过去
-                if (dataService.migrateToPremiumInheritingTarget(session.offlineUuid(), uuid, username, properties)) {
-                    if (Debug.on()) {
-                        Debug.log("premium", "upgrade success for %s: inherited existing premium uuid %s",
-                                username, Debug.shortId(uuid));
-                    }
-                } else {
-                    // 目标记录已不存在（竞态）：退回普通升级，避免卡在离线账号
-                    dataService.migrateToPremium(session.offlineUuid(), uuid, username, session.ip(), properties);
-                    plugin.playerFiles().migrateAsync(session.offlineUuid(), uuid);
+            // 目标正版 UUID 已有账号：不自动覆盖，登记冲突等待玩家选择（取消/不覆盖/覆盖）
+            if (dataManager.getPlayer(uuid) != null) {
+                plugin.accounts().upgradeConflicts().record(
+                        new UpgradeConflictService.Confirmation(session.offlineUuid(), uuid,
+                                username, session.ip(), properties));
+                if (Debug.on()) {
+                    Debug.log("premium", "upgrade conflict for %s: target uuid %s already has data, awaiting choice",
+                            username, Debug.shortId(uuid));
                 }
             } else {
-                // 默认升级：离线账号数据覆盖目标正版 UUID，并迁移原版玩家数据（背包/成就/统计）
+                // 目标不存在：直接迁移离线账号与原版玩家数据
                 dataService.migrateToPremium(session.offlineUuid(), uuid, username, session.ip(), properties);
                 plugin.playerFiles().migrateAsync(session.offlineUuid(), uuid);
-            }
-            plugin.accounts().clearUpgradePending(session.offlineUuid());
-            if (Debug.on()) {
-                Debug.log("premium", "upgrade success for %s: migrated offline account to premium uuid %s",
-                        username, Debug.shortId(uuid));
+                plugin.accounts().clearUpgradePending(session.offlineUuid());
+                if (Debug.on()) {
+                    Debug.log("premium", "upgrade success for %s: migrated offline account to premium uuid %s",
+                            username, Debug.shortId(uuid));
+                }
             }
         } else {
             // /premium 强制标记的账号首次正版验证进服：存量记录仍是离线 UUID（仅 premium=1），

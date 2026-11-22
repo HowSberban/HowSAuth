@@ -132,6 +132,22 @@ public final class DialogManager {
         return Dialog.create(factory -> factory.empty().base(base).type(DialogType.multiAction(buttons, null, 4)));
     }
 
+    /** 升级到已有正版 UUID 的冲突窗口：取消 / 不覆盖 / 覆盖 三按钮。 */
+    Dialog buildUpgradeConflictDialog(String locale, DialogActionCallback onCancel,
+                                      DialogActionCallback onKeep, DialogActionCallback onOverwrite) {
+        DialogBase base = DialogBase.builder(text(locale, "dialog.upgrade.title"))
+                .canCloseWithEscape(false)
+                .afterAction(DialogBase.DialogAfterAction.CLOSE)
+                .body(List.of(DialogBody.plainMessage(text(locale, "dialog.upgrade.body"))))
+                .build();
+        List<ActionButton> buttons = List.of(
+                actionButton(locale, "dialog.upgrade.cancel", onCancel),
+                actionButton(locale, "dialog.upgrade.keep", onKeep),
+                actionButton(locale, "dialog.upgrade.overwrite", onOverwrite));
+        return Dialog.create(factory -> factory.empty().base(base)
+                .type(DialogType.multiAction(buttons, null, 3)));
+    }
+
     /** 窗口骨架：标题 + 正文 + 可选错误行，不可 ESC 关闭，确认后自动关闭（失败由确认处理重弹） */
     private DialogBase.Builder base(String locale, String titleKey, String bodyKey, Component error) {
         List<DialogBody> body = new ArrayList<>();
@@ -162,6 +178,13 @@ public final class DialogManager {
     private ActionButton confirmButton(String locale, DialogActionCallback onConfirm) {
         return ActionButton.builder(text(locale, "dialog.confirm"))
                 .action(DialogAction.customClick(onConfirm, CALLBACK_OPTIONS))
+                .build();
+    }
+
+    /** 通用动作按钮：触发自定义回调 */
+    private ActionButton actionButton(String locale, String key, DialogActionCallback callback) {
+        return ActionButton.builder(text(locale, key))
+                .action(DialogAction.customClick(callback, CALLBACK_OPTIONS))
                 .build();
     }
 

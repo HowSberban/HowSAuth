@@ -65,6 +65,12 @@ final class JoinAuthFlow {
         // 更新活跃时间（有账号即更新，用于不活跃清理；未注册玩家不写库）
         loginFlow.touchActive(player);
 
+        // 升级目标 UUID 已有账号且尚未选择：保持登录前限制，等待 /upgrade 选择
+        if (accounts.upgradeConflicts().has(player.getUniqueId(), player.getName())) {
+            suspend(player, "upgrade.conflict_prompt", true);
+            return;
+        }
+
         // Pre-join Dialog 已在配置阶段完成登录/注册：收尾后直接进入世界（无需挂起）
         if (preJoin != null) {
             PreJoinAuthListener.AuthOutcome outcome = preJoin.consume(player);

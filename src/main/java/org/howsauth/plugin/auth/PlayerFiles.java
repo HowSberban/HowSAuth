@@ -29,6 +29,9 @@ public final class PlayerFiles {
     private static final long DELETE_RETRY_DELAY_MS = 300L;
     /** 重试总时长上限（毫秒）：超过即放弃并告警 */
     private static final long DELETE_RETRY_WINDOW_MS = 5000L;
+    // UUID 迁移重试窗口：与 real-unreg 的 5 秒等待一致，覆盖退出保存/文件锁释放
+    private static final long MIGRATE_RETRY_WINDOW_MS = DELETE_RETRY_WINDOW_MS;
+    private static final long MIGRATE_RETRY_MS = 200L;
 
     private final HowSAuth plugin;
     private final ConfigManager configManager;
@@ -173,18 +176,35 @@ public final class PlayerFiles {
         });
     }
 
-    /** 将玩家文件 &lt;from&gt;.&lt;ext&gt; 重命名为 &lt;to&gt;.&lt;ext&gt;（目标已存在则先删除旧目标） */
+    /**
+     * 将玩家文件 &lt;from&gt;.&lt;ext&gt; 重命名为 &lt;to&gt;.&lt;ext&gt;（目标已存在则先删除旧目标）。
+     * 退出保存可能短暂占用目标文件，因此失败后重试；重试仍失败才告警。
+     */
     private void renamePlayerFile(File dir, UUID from, UUID to, String ext) {
         if (!dir.isDirectory()) return;
         File src = new File(dir, from + ext);
         if (!src.exists()) return;
         File dst = new File(dir, to + ext);
-        if (dst.exists() && !dst.delete()) {
-            plugin.getLogger().warning(I18n.get("log.migrate_failed", src.getAbsolutePath()));
-            return;
+        long deadline = System.currentTimeMillis() + MIGRATE_RETRY_WINDOW_MS;
+        while (System.currentTimeMillis() < deadline) {
+            if (!src.exists()) return;
+            if (dst.exists() && !dst.delete()) {
+                sleepQuietly();
+                continue;
+            }
+            if (src.renameTo(dst)) return;
+            sleepQuietly();
         }
-        if (!src.renameTo(dst)) {
+        if (src.exists()) {
             plugin.getLogger().warning(I18n.get("log.migrate_failed", src.getAbsolutePath()));
+        }
+    }
+
+    private static void sleepQuietly() {
+        try {
+            Thread.sleep(MIGRATE_RETRY_MS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
     }
 

@@ -1,6 +1,7 @@
 package org.howsauth.plugin.dialog;
 
 import io.papermc.paper.connection.PlayerConfigurationConnection;
+import org.howsauth.plugin.auth.UpgradeConflictService;
 
 import java.util.concurrent.CountDownLatch;
 
@@ -20,6 +21,8 @@ final class PreJoinSession {
     // 免密登录直弹 2FA（正版/IP）：验证状态失效时重弹验证码窗口而非密码窗口
     // volatile：写入发生在 configSessions.put 之后，回调线程读取无闭锁保护，需保证可见性
     volatile boolean passwordless2fa;
+    // 升级冲突窗口中玩家选择的覆盖策略；null 表示尚未选择/超时
+    volatile UpgradeConflictService.Choice upgradeChoice;
 
     PreJoinSession(PlayerConfigurationConnection connection) {
         this.connection = connection;

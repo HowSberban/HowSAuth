@@ -197,7 +197,8 @@ class PremiumVerificationKickTest {
         // premiumAccount=false：非数据库正版账号，验证失败时无可回退路径，直接踢出
         session.premiumAccount(false);
 
-        PremiumVerifier verifier = new PremiumVerifier(env.plugin(), new DataService(env.data(), env.config()),
+        DataService dataService = new DataService(env.data(), env.config());
+        PremiumVerifier verifier = new PremiumVerifier(env.plugin(), dataService,
                 env.data(), new MojangClient(env.plugin()), handler);
 
         // 直接驱动验证：LoginStart 包体解码路径受限，而 verify 是包内可见的
@@ -208,6 +209,8 @@ class PremiumVerificationKickTest {
         assertEquals(List.of("kick"), handler.calls,
                 "a failed verification without fallback must kick, and must not call other callbacks");
         assertFalse(channel.isOpen(), "kicking must actually close the connection");
+        assertTrue(dataService.isOfflineConfirmed("203.0.113.30", "NotJoinedUser"),
+                "a new player's failed verification must leave an offline-confirmed marker for reconnect");
     }
 
     /**

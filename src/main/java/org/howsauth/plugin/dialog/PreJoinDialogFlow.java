@@ -12,6 +12,7 @@ import org.howsauth.plugin.auth.FailProtection;
 import org.howsauth.plugin.auth.LoginFlow;
 import org.howsauth.plugin.auth.PasswordValidator;
 import org.howsauth.plugin.auth.TwoFactorAuth;
+import org.howsauth.plugin.auth.UpgradeConflictService;
 
 import java.util.Map;
 import java.util.UUID;
@@ -66,6 +67,26 @@ final class PreJoinDialogFlow {
         }
         showDialog(session, dialogManager.build2faDialog(locale, error,
                 twoFaConfirm(session, uuid, locale), cancel(session, uuid, locale)));
+    }
+
+    /** 升级冲突窗口：三个选项只记录选择并释放闭锁，断连与迁移由监听器/登录流程完成。 */
+    void showUpgradeConflict(PreJoinSession session, UUID uuid, String locale) {
+        if (Debug.on()) {
+            Debug.log("dialog", "show upgrade conflict dialog for %s", Debug.shortId(uuid));
+        }
+        showDialog(session, dialogManager.buildUpgradeConflictDialog(locale,
+                upgradeChoice(session, uuid, UpgradeConflictService.Choice.CANCEL),
+                upgradeChoice(session, uuid, UpgradeConflictService.Choice.KEEP),
+                upgradeChoice(session, uuid, UpgradeConflictService.Choice.OVERWRITE)));
+    }
+
+    private DialogActionCallback upgradeChoice(PreJoinSession session, UUID uuid,
+                                               UpgradeConflictService.Choice choice) {
+        return (response, audience) -> {
+            if (configSessions.get(uuid) != session) return;
+            session.upgradeChoice = choice;
+            session.latch.countDown();
+        };
     }
 
     /** 取消：主动放弃登录并断连（pre-join 阶段尚未进世界）；标记 kicked 使 onConfigure 不放行，并唤醒配置线程 */

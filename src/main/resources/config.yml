@@ -160,6 +160,7 @@ protection:
         - reg
         - 2fa
         - totp
+        - upgrade
     # 禁止与世界交互
     world-interaction: true
     # 禁止背包交互

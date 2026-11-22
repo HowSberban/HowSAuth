@@ -76,5 +76,7 @@ final class QuitHandler {
             Debug.log("flow", "quit cleanup for %s: clearing session state (MONITOR, after message decision)", event.getPlayer().getName());
         }
         loginFlow.clearSession(event.getPlayer());
+        // 世界内升级选择延迟到退出事件后执行，确保玩家保存流程已经启动
+        loginFlow.resolveDeferredUpgradeConflict(event.getPlayer().getUniqueId());
     }
 }

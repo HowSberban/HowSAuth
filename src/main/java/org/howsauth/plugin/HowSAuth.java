@@ -185,7 +185,8 @@ public class HowSAuth extends JavaPlugin {
         getServer().getPluginManager().registerEvents(playerListener, this);
         // 未登录行为限制：独立监听器（只依赖配置与登录态，与认证流程无耦合）
         getServer().getPluginManager().registerEvents(
-                new GuestListener(configManager, authManager.sessions()), this);
+                new GuestListener(configManager, authManager.sessions(),
+                authManager.accounts().upgradeConflicts()), this);
         // 末影珍珠保管：独立监听器（接管飞行珍珠，登录后按配置返还）
         pendingPearlManager = new PendingPearlManager(this);
         getServer().getPluginManager().registerEvents(pendingPearlManager, this);

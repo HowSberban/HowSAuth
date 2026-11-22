@@ -79,7 +79,7 @@
 | `/2fa <验证码>`                     | `/totp`              | 登录时的双因素验证                                                           |
 | `/logout`                           | —                    | 登出                                                                         |
 | `/unregister <密码> <验证码>`       | —                    | 自助注销：凭据验证后 `/unregister confirm` 二次确认（60 秒内），正版账户免验 |
-| `/upgrade`                          | —                    | 将离线账号升级为正版账号（需开启升级功能）                                   |
+| `/upgrade`                          | —                    | 标记离线账号升级；目标正版 UUID 已有数据时，用 `/upgrade keep`、`/upgrade confirm`、`/upgrade cancel` 选择处理方式 |
 | `/downgrade`                        | —                    | 将正版账号降级为离线账号（需已设密码或绑定 2FA）                             |
 
 ### 管理员命令（权限 `hsauth.admin`）

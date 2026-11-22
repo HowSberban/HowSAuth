@@ -13,6 +13,8 @@ import org.howsauth.plugin.auth.FailProtection;
 import org.howsauth.plugin.auth.LoginFlow;
 import org.howsauth.plugin.auth.SessionStore;
 import org.howsauth.plugin.auth.TwoFactorAuth;
+import org.howsauth.plugin.auth.UpgradeConflictService;
+import org.bukkit.Bukkit;
 import org.howsauth.plugin.config.ConfigManager;
 
 import java.util.LinkedHashSet;
@@ -145,6 +147,49 @@ public final class PreJoinAuthListener implements Listener {
         }
     }
 
+    /**
+     * 配置阶段升级冲突：弹窗等待选择；选择后先断开连接，再异步执行迁移。
+     * 未选择超时：kick-on-timeout 开启则断连，否则放行进入世界由命令补选。
+     */
+    private void handleUpgradeConflict(PlayerConfigurationConnection conn, UUID sessionUuid,
+                                       UUID premiumUuid, String name) {
+        PreJoinSession session = new PreJoinSession(conn);
+        synchronized (configSessions) {
+            PreJoinSession previous = configSessions.put(sessionUuid, session);
+            if (previous != null) {
+                previous.kicked = true;
+                previous.latch.countDown();
+                previous.connection.disconnect(I18n.msgForLocale("listener.login_timeout",
+                        PreJoinClientSupport.resolveLocale(previous.connection)));
+            }
+        }
+        String locale = PreJoinClientSupport.resolveLocale(conn);
+        try {
+            dialogs.showUpgradeConflict(session, sessionUuid, locale);
+            int configuredTimeout = plugin.config().login().timeout();
+            int timeout = configuredTimeout > 0 ? configuredTimeout : CONFIG_WAIT_FALLBACK_SECONDS;
+            session.latch.await(timeout, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            synchronized (configSessions) {
+                configSessions.remove(sessionUuid, session);
+            }
+        }
+        nameClaims.release(name, conn);
+        UpgradeConflictService.Choice choice = session.upgradeChoice;
+        if (choice == null) {
+            if (plugin.config().login().kickOnTimeout()) {
+                conn.disconnect(I18n.msgForLocale("listener.login_timeout", locale));
+            }
+            return;
+        }
+        // 必须先断开连接，再做迁移
+        conn.disconnect(I18n.msgForLocale("upgrade.conflict_kicked", locale));
+        Bukkit.getAsyncScheduler().runDelayed(plugin,
+                task -> plugin.loginFlow().resolveUpgradeConflict(premiumUuid, choice), 1, TimeUnit.SECONDS);
+    }
+
     @EventHandler
     public void onConfigure(AsyncPlayerConnectionConfigureEvent event) {
         PlayerConfigurationConnection conn = event.getConnection();
@@ -168,6 +213,20 @@ public final class PreJoinAuthListener implements Listener {
             outcomes.remove(uuid);
             twoFactor.clearPending(uuid);
         }
+        // 升级到已存在正版 UUID：优先询问覆盖策略，不进入普通登录/注册窗口。
+        // profile UUID 可能是离线 UUID，故冲突同时按 UUID 与用户名匹配。
+        UpgradeConflictService.Confirmation conflict = accounts.upgradeConflicts().find(uuid, name);
+        if (conflict != null) {
+            if (uuid == null) return;
+            if (!plugin.config().login().dialogEnabled()
+                    || !PreJoinClientSupport.supportsDialogs(uuid)) {
+                // 无 Dialog：放行进入世界，由 JoinAuthFlow 以登录前限制 + 命令完成选择
+                return;
+            }
+            handleUpgradeConflict(conn, uuid, conflict.premiumUuid(), name);
+            return;
+        }
+
         // 无凭据账号（无密码、未绑 2FA、非正版）：配置阶段先行处理。
         // AsyncPlayerConnectionConfigureEvent 早于 onPreLogin 的 AsyncPlayerPreLoginEvent，
         // 弹窗验证会卡死到超时（reject 开关在 dialog 场景轮不到），此处与连接层拦截口径一致：

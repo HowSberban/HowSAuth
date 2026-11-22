@@ -19,6 +19,7 @@ import org.bukkit.event.player.*;
 import org.howsauth.plugin.Debug;
 import org.howsauth.plugin.I18n;
 import org.howsauth.plugin.auth.SessionStore;
+import org.howsauth.plugin.auth.UpgradeConflictService;
 import org.howsauth.plugin.config.ConfigManager;
 
 import java.util.Locale;
@@ -36,10 +37,13 @@ public final class GuestListener implements Listener {
 
     private final ConfigManager configManager;
     private final SessionStore sessions;
+    private final UpgradeConflictService upgradeConflicts;
 
-    public GuestListener(ConfigManager configManager, SessionStore sessions) {
+    public GuestListener(ConfigManager configManager, SessionStore sessions,
+                         UpgradeConflictService upgradeConflicts) {
         this.configManager = configManager;
         this.sessions = sessions;
+        this.upgradeConflicts = upgradeConflicts;
     }
 
     @EventHandler(priority = EventPriority.LOWEST)
@@ -108,8 +112,10 @@ public final class GuestListener implements Listener {
         int colon = commandName.indexOf(':');
         if (colon >= 0) commandName = commandName.substring(colon + 1);
 
-        // 白名单内的命令允许执行
-        if (configManager.prevent().commandWhitelist().contains(commandName)) {
+        // 白名单内的命令允许执行；升级冲突必须允许 /upgrade 完成选择
+        if (configManager.prevent().commandWhitelist().contains(commandName)
+                || ("upgrade".equals(commandName)
+                && upgradeConflicts.has(player.getUniqueId(), player.getName()))) {
             return;
         }
 

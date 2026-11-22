@@ -2,6 +2,7 @@ package org.howsauth.plugin.auth;
 
 import org.howsauth.plugin.Debug;
 import org.howsauth.plugin.HowSAuth;
+import org.howsauth.plugin.I18n;
 import org.howsauth.plugin.config.ConfigManager;
 import org.howsauth.plugin.data.PlayerDataManager;
 import org.howsauth.plugin.data.PlayerData;
@@ -140,6 +141,53 @@ public final class LoginFlow {
         if (data == null) return;
         data.lastActive(PlayerDataManager.nowEpochSeconds());
         dataManager.save(player.getUniqueId());
+    }
+
+    /** 玩家退出事件中调用：执行此前延迟的升级选择；没有待处理选择时返回 false。 */
+    public boolean resolveDeferredUpgradeConflict(UUID playerUuid) {
+        UpgradeConflictService.Deferred deferred = accounts.upgradeConflicts().takeDeferred(playerUuid);
+        if (deferred == null) return false;
+        return resolveUpgradeConflict(deferred.premiumUuid(), deferred.choice());
+    }
+
+    /**
+     * 应用玩家对“升级目标 UUID 已有账号”的选择。调用方必须先断开连接。
+     * 取消：保留双方记录；不覆盖：删除离线记录但保留目标数据与原版文件；覆盖：离线数据接管目标。
+     */
+    public boolean resolveUpgradeConflict(UUID premiumUuid, UpgradeConflictService.Choice choice) {
+        UpgradeConflictService.Confirmation conflict = accounts.upgradeConflicts().remove(premiumUuid);
+        if (conflict == null) return false;
+        accounts.clearUpgradePending(conflict.offlineUuid());
+        // 冲突阶段玩家可能在世界内被挂起为旁观者；迁移/取消后不应继续恢复旁观态
+        sessions.consumeSpectatorPending(conflict.premiumUuid());
+        if (Debug.on()) {
+            Debug.log("auth", "upgrade conflict for %s: choice=%s", conflict.username(), choice);
+        }
+        switch (choice) {
+            case CANCEL -> {
+                return true;
+            }
+            case KEEP -> {
+                boolean ok = dataManager.migrateToPremiumInheritingTarget(conflict.offlineUuid(),
+                        conflict.premiumUuid(), conflict.username(), conflict.properties());
+                if (!ok) {
+                    plugin.getLogger().warning(I18n.get("log.migrate_failed",
+                            "upgrade keep target missing for " + conflict.username()));
+                }
+                return ok;
+            }
+            case OVERWRITE -> {
+                boolean ok = dataManager.migrateToPremium(conflict.offlineUuid(), conflict.premiumUuid(),
+                        conflict.username(), conflict.ip(), conflict.properties());
+                if (ok) {
+                    plugin.playerFiles().migrateAsync(conflict.offlineUuid(), conflict.premiumUuid());
+                }
+                return ok;
+            }
+            default -> {
+                return false;
+            }
+        }
     }
 
     // ===== 管理员强制操作 =====

@@ -4,7 +4,7 @@ import io.papermc.paper.command.brigadier.BasicCommand;
 import io.papermc.paper.command.brigadier.CommandSourceStack;
 import org.howsauth.plugin.HowSAuth;
 import org.howsauth.plugin.I18n;
-import org.howsauth.plugin.data.PlayerData;
+import org.howsauth.plugin.auth.UpgradeConflictService;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 import org.jetbrains.annotations.NotNull;
@@ -14,10 +14,9 @@ import java.util.UUID;
 /**
  * 升级指令：将离线账号升级为正版账号。
  * <p>
- * /upgrade：切换升级标记（默认覆盖模式）。
- * /upgrade confirm：使用当前离线账号数据覆盖目标正版账号。
- * /upgrade &lt;玩家名&gt;：升级到指定正版账号，并保留该账号原有数据，不执行覆盖。
- * /upgrade cancel：取消升级请求。
+ * 普通阶段：/upgrade 标记升级，/upgrade cancel 取消。
+ * 若正版验证发现目标 UUID 已有账号，升级流程暂停并提示选择：
+ * /upgrade confirm 覆盖、/upgrade keep 不覆盖、/upgrade cancel 取消。
  */
 public final class UpgradeAccountCommand implements BasicCommand {
 
@@ -34,59 +33,63 @@ public final class UpgradeAccountCommand implements BasicCommand {
             sender.sendMessage(I18n.msg("command.player_only"));
             return;
         }
-        if (!plugin.sessions().isLoggedIn(player)) {
+        UUID uuid = player.getUniqueId();
+        UpgradeConflictService.Confirmation conflict = plugin.accounts().upgradeConflicts()
+                .find(uuid, player.getName());
+        if (!plugin.sessions().isLoggedIn(player) && conflict == null) {
+            // 升级冲突阶段的玩家尚未登录，但必须允许其使用 /upgrade 完成选择
             player.sendMessage(I18n.msg("listener.must_login", player));
             return;
         }
-        String sub = args.length > 0 ? args[0] : "";
-        UUID offlineUuid = player.getUniqueId();
-
-        // 取消不依赖当前账号状态，随时可用
-        if (sub.equalsIgnoreCase("cancel")) {
-            player.sendMessage(I18n.msg(plugin.accounts().cancelUpgrade(offlineUuid)
-                    ? "upgrade.cancelled" : "upgrade.nothing_to_cancel", player));
+        if (conflict != null) {
+            if (args.length == 0) {
+                player.sendMessage(I18n.msg("upgrade.conflict_usage", player));
+                return;
+            }
+            UpgradeConflictService.Choice choice = switch (args[0].toLowerCase()) {
+                case "confirm" -> UpgradeConflictService.Choice.OVERWRITE;
+                case "keep" -> UpgradeConflictService.Choice.KEEP;
+                case "cancel" -> UpgradeConflictService.Choice.CANCEL;
+                default -> null;
+            };
+            if (choice == null) {
+                player.sendMessage(I18n.msg("upgrade.conflict_usage", player));
+                return;
+            }
+            // 先记录选择并踢出；实际迁移在 PlayerQuitEvent 收尾时执行
+            plugin.accounts().upgradeConflicts().defer(uuid, conflict.premiumUuid(), choice);
+            player.kick(I18n.msg("upgrade.conflict_kicked", player));
             return;
         }
+
         if (plugin.accounts().isPremium(player)) {
             player.sendMessage(I18n.msg("upgrade.already_premium", player));
             return;
         }
-        // 正版验证总开关或升级开关未开启时升级不可用
         if (!plugin.config().premium().enabled() || !plugin.config().premium().upgradeEnabled()) {
             player.sendMessage(I18n.msg("feature.disabled", player));
             return;
         }
-        if (!plugin.accounts().hasAccount(offlineUuid)) {
+        if (!plugin.accounts().hasAccount(uuid)) {
             player.sendMessage(I18n.msg("upgrade.no_account", player));
             return;
         }
 
-        // 显式覆盖模式；与默认无参升级一致
-        if (sub.equalsIgnoreCase("confirm")) {
-            plugin.accounts().markUpgrade(offlineUuid, false, null);
-            player.sendMessage(I18n.msg("upgrade.marked_success", player));
-            return;
-        }
-
-        // 指定正版玩家名：升级到该账号，但保留目标账号原有数据
-        if (!sub.isEmpty()) {
-            PlayerData target = plugin.playerData().getByName(sub);
-            if (target == null || !target.premium() || target.uuid().equals(offlineUuid)) {
-                player.sendMessage(I18n.msg("upgrade.inherit_target_missing", player, sub));
-                return;
+        if (args.length > 0) {
+            if (args[0].equalsIgnoreCase("cancel")) {
+                player.sendMessage(I18n.msg(plugin.accounts().cancelUpgrade(uuid)
+                        ? "upgrade.cancelled" : "upgrade.nothing_to_cancel", player));
+            } else {
+                player.sendMessage(I18n.msg("upgrade.usage", player));
             }
-            plugin.accounts().markUpgrade(offlineUuid, true, target.name());
-            player.sendMessage(I18n.msg("upgrade.inherit_marked", player, target.name()));
             return;
         }
 
-        // 无参数保持原有切换语义：无标记则默认覆盖升级，已有标记则取消
-        if (plugin.accounts().hasPendingUpgrade(offlineUuid)) {
-            plugin.accounts().cancelUpgrade(offlineUuid);
-            player.sendMessage(I18n.msg("upgrade.cancelled", player));
-        } else {
-            plugin.accounts().markUpgrade(offlineUuid, false, null);
+        // 无参数：原有切换语义
+        if (plugin.accounts().toggleUpgrade(uuid)) {
             player.sendMessage(I18n.msg("upgrade.marked_success", player));
+        } else {
+            player.sendMessage(I18n.msg("upgrade.cancelled", player));
         }
     }
 }
