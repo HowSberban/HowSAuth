@@ -53,6 +53,7 @@ public final class AuthManager {
     private final PlayerFiles playerFiles;
     private final AccountLifecycle accounts;
     private final LoginFlow loginFlow;
+    private final LoginEntryResolver loginEntry;
 
     public AuthManager(HowSAuth plugin, PlayerDataManager dataManager, ConfigManager configManager) {
         this.dataManager = dataManager;
@@ -68,6 +69,7 @@ public final class AuthManager {
                 failProtection, twoFactor, playerFiles, this::cleanupExpiredStates);
         this.loginFlow = new LoginFlow(plugin, dataManager, configManager, events, sessions,
                 failProtection, twoFactor, accounts);
+        this.loginEntry = new LoginEntryResolver(accounts, sessions, twoFactor);
         // 周期清理过期的 2FA 临时密钥与登录/2FA 会话等状态（懒清理兜底，随插件关闭统一取消）
         Bukkit.getAsyncScheduler().runAtFixedRate(plugin, task -> {
             twoFactor.cleanupExpiredSecrets();
@@ -125,6 +127,11 @@ public final class AuthManager {
      */
     public LoginFlow loginFlow() {
         return loginFlow;
+    }
+
+    /** 登录入口判断：Dialog 与命令路径共用的正版/会话/2FA/注册事实。 */
+    public LoginEntryResolver loginEntry() {
+        return loginEntry;
     }
 
     // ===== 周期清理与诊断 =====

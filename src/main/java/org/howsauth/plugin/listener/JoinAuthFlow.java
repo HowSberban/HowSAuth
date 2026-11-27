@@ -9,6 +9,7 @@ import org.howsauth.plugin.I18n;
 import org.howsauth.plugin.api.event.HSAuthLoginEvent;
 import org.howsauth.plugin.api.event.HSAuthRegisterEvent;
 import org.howsauth.plugin.auth.AccountLifecycle;
+import org.howsauth.plugin.auth.LoginEntryResolver;
 import org.howsauth.plugin.auth.LoginFlow;
 import org.howsauth.plugin.auth.LogoutLocation;
 import org.howsauth.plugin.auth.SessionStore;
@@ -84,17 +85,19 @@ final class JoinAuthFlow {
             }
         }
 
+        // 登录入口判断与 Pre-join Dialog 共用，避免正版/会话/2FA 条件两处维护
+        LoginEntryResolver.LoginEntry entry = resolveEntry(player);
         // 正版玩家免密登录：跳过密码验证，直接标记为已登录
-        if (accounts.isPremium(player)) {
+        if (entry.premium()) {
             // 正版验证失败回退进入的玩家：本次需密码登录，不自动免密
-            if (accounts.isPremiumFallback(player.getUniqueId())) {
-                beginAuthFlow(player);
+            if (entry.premiumFallback()) {
+                beginAuthFlow(player, entry);
                 return;
             }
             // 先检查会话是否命中（决定是否需要传送）
             // 命中时 onSpawnLocation 已将出生点设为退出位置，无需传送
             // 未命中时需传送到退出位置
-            boolean sessionHit = sessions.hasSession(player);
+            boolean sessionHit = entry.sessionHit();
             if (Debug.on()) {
                 Debug.log("flow", "join %s: premium branch (sessionHit=%s)", player.getName(), sessionHit);
             }
@@ -113,24 +116,22 @@ final class JoinAuthFlow {
             return;
         }
 
-        if (accounts.hasAccount(player)) {
+        if (entry.hasAccount() && entry.sessionHit()) {
             // 会话命中：上次登录 IP 与当前一致且未过期，免输密码直接登录
-            if (sessions.hasSession(player)) {
-                if (Debug.on()) {
-                    Debug.log("flow", "join %s: account branch, login session hit", player.getName());
-                }
-                loginFlow.autoLogin(player);
-                if (twoFactor.isPending(player.getUniqueId())) {
-                    // 已绑定 2FA（pre-join 弹窗未覆盖时的回退）：等待验证码，传送由 /2fa 验证完成流程处理
-                    suspend(player, "login.need_2fa", true);
-                } else {
-                    // 退出位置已在 onSpawnLocation 中设置为出生点，无需传送
-                    player.sendMessage(I18n.msg("login.ip_auto_login", player));
-                }
-                return;
+            if (Debug.on()) {
+                Debug.log("flow", "join %s: account branch, login session hit", player.getName());
             }
+            loginFlow.autoLogin(player);
+            if (twoFactor.isPending(player.getUniqueId())) {
+                // 已绑定 2FA（pre-join 弹窗未覆盖时的回退）：等待验证码，传送由 /2fa 验证完成流程处理
+                suspend(player, "login.need_2fa", true);
+            } else {
+                // 退出位置已在 onSpawnLocation 中设置为出生点，无需传送
+                player.sendMessage(I18n.msg("login.ip_auto_login", player));
+            }
+            return;
         }
-        beginAuthFlow(player);
+        beginAuthFlow(player, entry);
     }
 
     /**
@@ -201,15 +202,19 @@ final class JoinAuthFlow {
      * 配置阶段 Dialog（pre-join）未能覆盖的玩家（旧客户端/旧服务端/超时放行）在此以聊天栏提示挂起。
      */
     void beginAuthFlow(Player player) {
-        boolean hasAccount = accounts.hasAccount(player);
+        beginAuthFlow(player, resolveEntry(player));
+    }
+
+    /** 使用已解析的共享入口判断挂起玩家，避免 onJoin 与本方法重复查询。 */
+    private void beginAuthFlow(Player player, LoginEntryResolver.LoginEntry entry) {
+        boolean hasAccount = entry.hasAccount();
         UUID uuid = player.getUniqueId();
         // 无密码账户：密码不是登录因素，已绑定验证器时验证码成为唯一登录方式
-        boolean passwordless = hasAccount && accounts.isPasswordless(uuid);
+        boolean passwordless = entry.passwordless();
         if (passwordless) {
-            String ip = SessionStore.clientIp(player);
             // 仅 2FA 会话命中（同 IP 且未过期）时免验证码登录：无密钥账户否则会因
             // requires2faAtLogin 判空短路被 autoLogin 免密直入（认证绕过），必须显式判定
-            if (twoFactor.hasSession(uuid, ip)) {
+            if (entry.twoFactorSessionHit()) {
                 // 走到这里说明 login.session 未命中，出生点在保护位置，登录后须传送回退出位置
                 if (Debug.on()) {
                     Debug.log("flow", "auth flow %s: passwordless 2FA session hit, auto login", player.getName());
@@ -221,13 +226,13 @@ final class JoinAuthFlow {
             }
             // 仅已绑定验证器的账户进入待验证码状态：无凭据账户（无密码+无2FA+非正版）无码可验，
             // 不设待验证状态，提示自然落到 authPromptKey 的 passwordless_no_auth（联系管理员）
-            if (twoFactor.hasTotpSecret(uuid)) {
+            if (entry.hasTwoFactorSecret()) {
                 twoFactor.markPending(uuid);
             }
         }
         // 无可用登录方式（reject-no-auth-account=false 放行进入的兜底场景，无凭据永远验不过）：
         // WARN 记录供管理员排查，提示玩家联系管理员而非空输验证码（hasNoUsableLoginMethod 已含无密码判定）
-        if (accounts.hasNoUsableLoginMethod(uuid)) {
+        if (entry.noUsableLoginMethod()) {
             if (Debug.on()) {
                 Debug.log("flow", "auth flow %s: no usable login method (suspend to timeout)", player.getName());
             }
@@ -239,6 +244,10 @@ final class JoinAuthFlow {
                     player.getName(), reminders.promptKey(uuid, hasAccount), hasAccount);
         }
         suspend(player, reminders.promptKey(uuid, hasAccount), hasAccount);
+    }
+
+    private LoginEntryResolver.LoginEntry resolveEntry(Player player) {
+        return plugin.auth().loginEntry().resolve(player.getUniqueId(), SessionStore.clientIp(player));
     }
 
     /**

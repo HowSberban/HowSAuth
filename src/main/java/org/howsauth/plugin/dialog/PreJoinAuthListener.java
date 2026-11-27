@@ -13,6 +13,7 @@ import org.howsauth.plugin.auth.FailProtection;
 import org.howsauth.plugin.auth.LoginFlow;
 import org.howsauth.plugin.auth.SessionStore;
 import org.howsauth.plugin.auth.TwoFactorAuth;
+import org.howsauth.plugin.auth.LoginEntryResolver;
 import org.howsauth.plugin.auth.UpgradeConflictService;
 import org.bukkit.Bukkit;
 import org.howsauth.plugin.config.ConfigManager;
@@ -269,10 +270,11 @@ public final class PreJoinAuthListener implements Listener {
             }
             return;
         }
-        // 登录无需 2FA 验证码（未绑定/开关关闭/2FA 会话命中）时的免弹窗放行
+        // 登录入口判断与命令路径共用：正版/会话/2FA/无密码账户只在这里判定一次
         String ip = PreJoinClientSupport.clientIp(conn);
-        boolean autoLogin = skipAutoLogin(uuid, ip);
-        if (!twoFactor.requiresAtLogin(uuid, ip)) {
+        LoginEntryResolver.LoginEntry entry = plugin.auth().loginEntry().resolve(uuid, ip);
+        boolean autoLogin = entry.autoLogin();
+        if (!entry.requiresTwoFactor()) {
             // 免密（正版非回退/IP 会话命中）：放行，由 onJoin 现有免密分支收尾
             if (autoLogin) {
                 if (Debug.on()) {
@@ -281,9 +283,8 @@ public final class PreJoinAuthListener implements Listener {
                 }
                 return;
             }
-            // 无密码账户：仅 2FA 会话命中时免验证码直接登录。无密钥账户不能满足 has2faSession，
-            // 不会放行，进入下方验证码窗口等待（永远无法通过，超时断连）
-            if (accounts.isPasswordless(uuid) && twoFactor.hasSession(uuid, ip)) {
+            // 无密码账户：仅 2FA 会话命中时免验证码直接登录
+            if (entry.passwordlessAutoLogin()) {
                 if (Debug.on()) {
                     Debug.log("dialog", "pre-join %s: passwordless 2FA session, mark login",
                             Debug.shortId(uuid));
@@ -307,14 +308,14 @@ public final class PreJoinAuthListener implements Listener {
         // 提为方法作用域：超时断连时仍需玩家语言
         String locale = PreJoinClientSupport.resolveLocale(conn);
         try {
-            boolean isLogin = accounts.hasAccount(uuid);
+            boolean isLogin = entry.hasAccount();
             if (Debug.on()) {
-                String type = (autoLogin || (isLogin && accounts.isPasswordless(uuid))) ? "2fa"
+                String type = (autoLogin || (isLogin && entry.passwordless())) ? "2fa"
                         : isLogin ? "login" : "register";
                 Debug.log("dialog", "pre-join %s: show %s dialog", Debug.shortId(uuid), type);
             }
             // 免密（正版/IP）或无密码账户：跳过密码窗口，直接验证验证码
-            if (autoLogin || (isLogin && accounts.isPasswordless(uuid))) {
+            if (autoLogin || (isLogin && entry.passwordless())) {
                 session.passwordless2fa = true;
                 twoFactor.markPending(uuid);
                 dialogs.show2fa(session, uuid, locale, null);
@@ -363,9 +364,4 @@ public final class PreJoinAuthListener implements Listener {
         }
     }
 
-    /** 正版（非回退）或会话命中：免密登录路径（是否仍需 2FA 窗口由调用方按绑定状态决定） */
-    private boolean skipAutoLogin(UUID uuid, String ip) {
-        if (accounts.isPremium(uuid) && !accounts.isPremiumFallback(uuid)) return true;
-        return ip != null && sessions.hasSession(uuid, ip);
-    }
 }
