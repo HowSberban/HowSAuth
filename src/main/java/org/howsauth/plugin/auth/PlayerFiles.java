@@ -9,6 +9,7 @@ import org.bukkit.World;
 
 import java.io.File;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * Minecraft 原版玩家数据文件（player.dat / advancements / stats）的删除与 UUID 迁移。
@@ -155,25 +156,41 @@ public final class PlayerFiles {
      * 将离线账号的原版玩家数据（player.dat、advancements、stats）迁移到正版 UUID。
      * 升级后 UUID 变化，若不迁移这些文件，玩家的背包/成就/统计会丢失。
      * 异步执行文件重命名（阻塞文件 IO，调用方无需关心线程）。
+     *
+     * @return 迁移任务完成信号：迁移正常结束（含"目录不存在"这类跳过）时正常完成，
+     *         仅内部抛出未预期异常时异常完成。调用方可等待它，确保玩家进服前文件已就位。
      */
-    public void migrateAsync(UUID fromUuid, UUID toUuid) {
+    public CompletableFuture<Void> migrateAsync(UUID fromUuid, UUID toUuid) {
+        CompletableFuture<Void> completion = new CompletableFuture<>();
         Bukkit.getAsyncScheduler().runNow(plugin, task -> {
-            World world = Bukkit.getWorlds().getFirst();
-            File worldRoot = worldRoot(world);
-            if (worldRoot == null) {
-                plugin.getLogger().warning(I18n.get("log.player_data_dir_not_found", world.getWorldFolder().getAbsolutePath()));
-                return;
+            try {
+                migrateFiles(fromUuid, toUuid);
+                completion.complete(null);
+            } catch (RuntimeException e) {
+                // 逐文件失败已在内部告警；这里只把未预期异常交给等待方
+                completion.completeExceptionally(e);
             }
-            String[] dirs = playerDataDirs();
-            File dataDir = new File(worldRoot, dirs[0]);
-            // 期望的玩家数据目录不存在：多为版本判定与实际世界结构不符，迁移会静默跳过，显式告警
-            if (!dataDir.isDirectory()) {
-                plugin.getLogger().warning(I18n.get("log.player_data_dir_missing", dataDir.getAbsolutePath()));
-            }
-            renamePlayerFile(dataDir, fromUuid, toUuid, ".dat");
-            renamePlayerFile(new File(worldRoot, dirs[1]), fromUuid, toUuid, ".json");
-            renamePlayerFile(new File(worldRoot, dirs[2]), fromUuid, toUuid, ".json");
         });
+        return completion;
+    }
+
+    /** 迁移三件套（.dat / advancements / stats）；只在异步调度器线程执行 */
+    private void migrateFiles(UUID fromUuid, UUID toUuid) {
+        World world = Bukkit.getWorlds().getFirst();
+        File worldRoot = worldRoot(world);
+        if (worldRoot == null) {
+            plugin.getLogger().warning(I18n.get("log.player_data_dir_not_found", world.getWorldFolder().getAbsolutePath()));
+            return;
+        }
+        String[] dirs = playerDataDirs();
+        File dataDir = new File(worldRoot, dirs[0]);
+        // 期望的玩家数据目录不存在：多为版本判定与实际世界结构不符，迁移会静默跳过，显式告警
+        if (!dataDir.isDirectory()) {
+            plugin.getLogger().warning(I18n.get("log.player_data_dir_missing", dataDir.getAbsolutePath()));
+        }
+        renamePlayerFile(dataDir, fromUuid, toUuid, ".dat");
+        renamePlayerFile(new File(worldRoot, dirs[1]), fromUuid, toUuid, ".json");
+        renamePlayerFile(new File(worldRoot, dirs[2]), fromUuid, toUuid, ".json");
     }
 
     /**

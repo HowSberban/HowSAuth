@@ -16,6 +16,7 @@ import org.howsauth.plugin.auth.UpgradeConflictService;
 
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 /**
  * Pre-join Dialog 的窗口展示与确认回调。
@@ -49,7 +50,7 @@ final class PreJoinDialogFlow {
         if (Debug.on()) {
             Debug.log("dialog", "show login dialog for %s", Debug.shortId(uuid));
         }
-        showDialog(session, dialogManager.buildLoginDialog(locale, error,
+        showDialog(session, () -> dialogManager.buildLoginDialog(locale, error,
                 loginConfirm(session, uuid, locale), cancel(session, uuid, locale)));
     }
 
@@ -57,7 +58,7 @@ final class PreJoinDialogFlow {
         if (Debug.on()) {
             Debug.log("dialog", "show register dialog for %s", Debug.shortId(uuid));
         }
-        showDialog(session, dialogManager.buildRegisterDialog(locale, error,
+        showDialog(session, () -> dialogManager.buildRegisterDialog(locale, error,
                 registerConfirm(session, uuid, locale), cancel(session, uuid, locale)));
     }
 
@@ -65,7 +66,7 @@ final class PreJoinDialogFlow {
         if (Debug.on()) {
             Debug.log("dialog", "show 2fa dialog for %s", Debug.shortId(uuid));
         }
-        showDialog(session, dialogManager.build2faDialog(locale, error,
+        showDialog(session, () -> dialogManager.build2faDialog(locale, error,
                 twoFaConfirm(session, uuid, locale), cancel(session, uuid, locale)));
     }
 
@@ -74,7 +75,7 @@ final class PreJoinDialogFlow {
         if (Debug.on()) {
             Debug.log("dialog", "show upgrade conflict dialog for %s", Debug.shortId(uuid));
         }
-        showDialog(session, dialogManager.buildUpgradeConflictDialog(locale,
+        showDialog(session, () -> dialogManager.buildUpgradeConflictDialog(locale,
                 upgradeChoice(session, uuid, UpgradeConflictService.Choice.CANCEL),
                 upgradeChoice(session, uuid, UpgradeConflictService.Choice.KEEP),
                 upgradeChoice(session, uuid, UpgradeConflictService.Choice.OVERWRITE)));
@@ -102,11 +103,18 @@ final class PreJoinDialogFlow {
         };
     }
 
-    /** 发送窗口；发送失败（意外）中止 pre-join，回退聊天栏提示 */
-    private void showDialog(PreJoinSession session, Dialog dialog) {
+    /**
+     * 构建并发送窗口；构建或发送失败都回退聊天栏提示。
+     * 窗口构造同样可能失败（环境不支持 Dialog、文案异常等），必须与发送同处捕获，
+     * 否则异常会逃出配置阶段事件处理，连接既进不了世界也不会被收尾。
+     */
+    private void showDialog(PreJoinSession session, Supplier<Dialog> dialog) {
         try {
-            session.connection.getAudience().showDialog(dialog);
+            session.connection.getAudience().showDialog(dialog.get());
         } catch (Exception e) {
+            if (Debug.on()) {
+                Debug.log("dialog", "dialog unavailable, falling back to chat: %s", e.toString());
+            }
             session.fallback = true;
             session.latch.countDown();
         }

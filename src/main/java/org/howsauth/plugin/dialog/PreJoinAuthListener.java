@@ -15,7 +15,6 @@ import org.howsauth.plugin.auth.SessionStore;
 import org.howsauth.plugin.auth.TwoFactorAuth;
 import org.howsauth.plugin.auth.LoginEntryResolver;
 import org.howsauth.plugin.auth.UpgradeConflictService;
-import org.bukkit.Bukkit;
 import org.howsauth.plugin.config.ConfigManager;
 
 import java.util.LinkedHashSet;
@@ -58,6 +57,8 @@ public final class PreJoinAuthListener implements Listener {
     private final PreJoinDialogFlow dialogs;
     // timeout=0 时由配置阶段连接生命周期负责释放 Session
     private static final int CONFIG_WAIT_FALLBACK_SECONDS = 600;
+    /** 等待期间的连接存活检查间隔（毫秒）：客户端断开后尽快收尾，不必空等到超时 */
+    private static final long WAIT_POLL_MILLIS = 250L;
 
     public PreJoinAuthListener(HowSAuth plugin, SessionStore sessions,
                                FailProtection failProtection, TwoFactorAuth twoFactor,
@@ -169,7 +170,13 @@ public final class PreJoinAuthListener implements Listener {
             dialogs.showUpgradeConflict(session, sessionUuid, locale);
             int configuredTimeout = plugin.config().login().timeout();
             int timeout = configuredTimeout > 0 ? configuredTimeout : CONFIG_WAIT_FALLBACK_SECONDS;
-            session.latch.await(timeout, TimeUnit.SECONDS);
+            // 闭锁结果只用于诊断：是否拿到选择由 session.upgradeChoice 判定
+            // （窗口发送失败同样会立即释放闭锁，与真正超时表现为同一状态）
+            boolean signalled = awaitSession(session, timeout);
+            if (!signalled && Debug.on()) {
+                Debug.log("dialog", "upgrade conflict wait for %s ended without signal (connected=%s, %ss)",
+                        Debug.shortId(sessionUuid), conn.isConnected(), timeout);
+            }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } finally {
@@ -177,18 +184,81 @@ public final class PreJoinAuthListener implements Listener {
                 configSessions.remove(sessionUuid, session);
             }
         }
+        completeUpgradeConflict(conn, premiumUuid, name, session, locale);
+    }
+
+    /**
+     * 升级冲突等待结束后的收尾：应用玩家选择。
+     * <p>
+     * “覆盖”在配置阶段内完成迁移（DB + 原版数据文件）后直接放行：玩家尚在配置阶段、
+     * 未进入世界，此处的迁移不与服务端的玩家数据读写竞争，因此无需断线重连。
+     * 其余选择仍先断连再异步迁移。
+     * <p>
+     * 包可见：测试可直接注入选择结果驱动本方法，无需真实弹窗。
+     */
+    void completeUpgradeConflict(PlayerConfigurationConnection conn, UUID premiumUuid,
+                                 String name, PreJoinSession session, String locale) {
         nameClaims.release(name, conn);
+        // 被接管的旧会话：连接已被断开，本次选择不再生效
+        if (session.kicked) return;
+        // 窗口发送失败：与普通登录路径同口径，放行进世界由 /upgrade 完成选择
+        if (session.fallback) return;
         UpgradeConflictService.Choice choice = session.upgradeChoice;
+        if (!conn.isConnected()) {
+            // 客户端已离开：没人等待结果，但玩家已经做出的选择仍要落地
+            if (choice != null) {
+                plugin.loginFlow().resolveUpgradeConflict(premiumUuid, choice);
+            }
+            return;
+        }
         if (choice == null) {
+            // 未选择即超时：kick-on-timeout 关闭时放行进世界由 /upgrade 补选
             if (plugin.config().login().kickOnTimeout()) {
                 conn.disconnect(I18n.msgForLocale("listener.login_timeout", locale));
             }
             return;
         }
-        // 必须先断开连接，再做迁移
-        conn.disconnect(I18n.msgForLocale("upgrade.conflict_kicked", locale));
-        Bukkit.getAsyncScheduler().runDelayed(plugin,
-                task -> plugin.loginFlow().resolveUpgradeConflict(premiumUuid, choice), 1, TimeUnit.SECONDS);
+        if (choice == UpgradeConflictService.Choice.OVERWRITE) {
+            // 覆盖：迁移完成后再放行，玩家无需断线重连
+            if (plugin.loginFlow().resolveUpgradeConflictAwaitingData(premiumUuid, choice)) {
+                if (Debug.on()) {
+                    Debug.log("dialog", "upgrade conflict for %s: overwrite applied, continuing into world",
+                            Debug.shortId(premiumUuid));
+                }
+                return;
+            }
+            conn.disconnect(I18n.msgForLocale("upgrade.migration_failed", locale));
+            return;
+        }
+        // 不覆盖 / 取消：只改内存与落库队列，配置阶段内应用完成后直接放行，无需断线
+        boolean applied = plugin.loginFlow().resolveUpgradeConflict(premiumUuid, choice);
+        // 取消不产生数据变更：冲突已被并发清理（返回 false）时结果同样成立
+        if (applied || choice == UpgradeConflictService.Choice.CANCEL) {
+            if (Debug.on()) {
+                Debug.log("dialog", "upgrade conflict for %s: %s applied, continuing into world",
+                        Debug.shortId(premiumUuid), choice);
+            }
+            return;
+        }
+        conn.disconnect(I18n.msgForLocale("upgrade.migration_failed", locale));
+    }
+
+    /**
+     * 分段等待配置阶段结果：每 {@link #WAIT_POLL_MILLIS} 毫秒检查一次连接是否仍在。
+     * 客户端断开立即返回，避免等待线程与名字认领被空占到认证超时。
+     * @return true 闭锁已释放（认证完成/失败/回退）；false 连接已断开或等待超时
+     */
+    static boolean awaitSession(PreJoinSession session, int timeoutSeconds) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
+        while (session.connection.isConnected()) {
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0) return false;
+            if (session.latch.await(Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(WAIT_POLL_MILLIS)),
+                    TimeUnit.NANOSECONDS)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @EventHandler
@@ -329,8 +399,12 @@ public final class PreJoinAuthListener implements Listener {
             ConfigManager cfg = plugin.config();
             int configuredTimeout = isLogin ? cfg.login().timeout() : cfg.login().registerTimeout();
             int timeout = configuredTimeout > 0 ? configuredTimeout : CONFIG_WAIT_FALLBACK_SECONDS;
-            //noinspection ResultOfMethodCallIgnored
-            session.latch.await(timeout, TimeUnit.SECONDS);
+            // 闭锁结果只用于诊断：认证结果由会话的成功/踢出/回退标记判定
+            boolean signalled = awaitSession(session, timeout);
+            if (!signalled && Debug.on()) {
+                Debug.log("dialog", "pre-join %s: dialog wait ended without signal (connected=%s, %ss)",
+                        Debug.shortId(uuid), conn.isConnected(), timeout);
+            }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } finally {
@@ -348,6 +422,12 @@ public final class PreJoinAuthListener implements Listener {
         }
         // 被接管的旧会话：连接已被 disconnect，不会进入游戏，释放名字认领
         if (session.kicked) {
+            nameClaims.release(name, conn);
+            return;
+        }
+        // 等待期间客户端断开：不会进入游戏，立即释放名字认领
+        // （否则同名重连要等满认证超时/TTL 才被接受，玩家会收到"已在连接中"）
+        if (!conn.isConnected()) {
             nameClaims.release(name, conn);
             return;
         }

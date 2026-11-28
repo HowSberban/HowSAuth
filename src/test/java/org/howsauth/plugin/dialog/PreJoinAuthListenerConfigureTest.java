@@ -2,6 +2,7 @@ package org.howsauth.plugin.dialog;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -13,6 +14,8 @@ import net.kyori.adventure.audience.Audience;
 import net.kyori.adventure.text.Component;
 import org.bukkit.NamespacedKey;
 import org.bukkit.ServerLinks;
+import org.howsauth.plugin.OfflineUuids;
+import org.howsauth.plugin.auth.UpgradeConflictService;
 import org.howsauth.plugin.dialog.PreJoinAuthListener.AuthOutcome;
 import org.howsauth.plugin.support.MockBukkitHarness;
 import org.howsauth.plugin.support.MockBukkitHarness.TestPlayerMock;
@@ -64,6 +67,8 @@ class PreJoinAuthListenerConfigureTest {
         private final PlayerProfile profile;
         private final String locale;
         final List<String> disconnects = new ArrayList<>();
+        // 客户端主动断开（区别于插件调用 disconnect）：配置阶段真实网络层关闭后即为该状态
+        private volatile boolean clientLeft;
 
         FakeConnection(PlayerProfile profile) {
             this.profile = profile;
@@ -90,7 +95,12 @@ class PreJoinAuthListenerConfigureTest {
 
         @Override
         public boolean isConnected() {
-            return disconnects.isEmpty();
+            return !clientLeft && disconnects.isEmpty();
+        }
+
+        /** 模拟客户端在等待期间关闭连接 */
+        void clientDisconnect() {
+            clientLeft = true;
         }
 
         @Override
@@ -339,5 +349,159 @@ class PreJoinAuthListenerConfigureTest {
         assertNull(listener.consume(player), "the outcome must not be returned twice");
         assertFalse(listener.hasCompleted(player.getUniqueId()),
                 "after consuming there must be nothing left");
+    }
+
+    // ---------- 升级冲突（配置阶段） ----------
+
+    /** 登记一次“升级目标正版 UUID 已有账号”的冲突 */
+    private void recordUpgradeConflict(UUID offlineUuid, UUID premiumUuid, String name) {
+        env.accounts().upgradeConflicts().record(new UpgradeConflictService.Confirmation(
+                offlineUuid, premiumUuid, name, "203.0.113.77", "[]"));
+    }
+
+    /**
+     * 等待必须感知客户端离开：否则线程会空等到认证超时，名字认领也被占满整个窗口，
+     * 玩家重启客户端后会在 TTL 内收到“已在连接中”。
+     */
+    @Test
+    @Timeout(value = 2, unit = TimeUnit.SECONDS)
+    void waitAbortsAsSoonAsTheClientIsGone() throws Exception {
+        FakeConnection conn = connection("Waiter", UUID.randomUUID());
+        conn.clientDisconnect();
+
+        assertFalse(PreJoinAuthListener.awaitSession(new PreJoinSession(conn), 30),
+                "a gone client must end the wait immediately instead of running into the timeout");
+    }
+
+    /** 等待期间客户端断开：名字认领立即释放，同名重连不会被拒 */
+    @Test
+    void aClientThatLeavesDuringTheConflictDialogReleasesItsClaim() {
+        UUID premiumUuid = UUID.randomUUID();
+        recordUpgradeConflict(OfflineUuids.of("Leaver"), premiumUuid, "Leaver");
+
+        FakeConnection first = connection("Leaver", premiumUuid);
+        first.clientDisconnect();
+        configure(first);
+
+        // 关掉弹窗让第二条连接走早退分支：认领成功即不会被断开
+        disableDialogs();
+        FakeConnection second = connection("Leaver", UUID.randomUUID());
+        configure(second);
+
+        assertTrue(second.disconnects.isEmpty(),
+                "the name must be claimable immediately after the waiting client disconnected");
+    }
+
+    /**
+     * 弹窗发送失败属于“回退聊天栏”而不是“超时未选择”：
+     * 若按超时处理，默认 kick-on-timeout 会把玩家直接踢下线。
+     */
+    @Test
+    void aFailedConflictDialogFallsBackToChatInsteadOfKicking() {
+        UUID premiumUuid = UUID.randomUUID();
+        FakeConnection conn = connection("FallbackUser", premiumUuid);
+        PreJoinSession session = new PreJoinSession(conn);
+        session.fallback = true;
+
+        listener.completeUpgradeConflict(conn, premiumUuid, "FallbackUser", session, "zh_CN");
+
+        assertTrue(conn.disconnects.isEmpty(),
+                "a dialog that never reached the client must hand the player to the chat fallback");
+    }
+
+    /**
+     * “覆盖”在配置阶段内完成迁移后直接放行：玩家留在连接上，不需要断线重连。
+     * 同时验证迁移真的生效（离线记录被消费、冲突被清理）。
+     */
+    @Test
+    void overwriteChoiceIsAppliedAndThePlayerStaysConnected() {
+        String name = "Upgrader";
+        UUID offlineUuid = OfflineUuids.of(name);
+        UUID premiumUuid = UUID.randomUUID();
+        assertNotNull(env.data().createPlayerIfIpAllowed(offlineUuid, "offline-hash", "203.0.113.77", 10),
+                "precondition: the offline account exists");
+        env.data().createPremiumPlayer(premiumUuid, name, "203.0.113.78", "[]");
+        recordUpgradeConflict(offlineUuid, premiumUuid, name);
+
+        FakeConnection conn = connection(name, premiumUuid);
+        PreJoinSession session = new PreJoinSession(conn);
+        session.upgradeChoice = UpgradeConflictService.Choice.OVERWRITE;
+
+        listener.completeUpgradeConflict(conn, premiumUuid, name, session, "zh_CN");
+
+        assertTrue(conn.disconnects.isEmpty(), "an applied overwrite must let the player stay connected");
+        assertNull(env.data().getPlayer(offlineUuid),
+                "the offline record must be consumed by the overwrite");
+        assertNotNull(env.data().getPlayer(premiumUuid),
+                "the premium record must exist after the overwrite");
+        assertFalse(env.accounts().upgradeConflicts().has(premiumUuid, name),
+                "the conflict must be resolved once the choice is applied");
+    }
+
+    /** “不覆盖”：删离线记录、保留正版号数据，同样直接放行，无需断线 */
+    @Test
+    void keepChoiceIsAppliedAndThePlayerStaysConnected() {
+        String name = "Keeper";
+        UUID offlineUuid = OfflineUuids.of(name);
+        UUID premiumUuid = UUID.randomUUID();
+        assertNotNull(env.data().createPlayerIfIpAllowed(offlineUuid, "offline-hash", "203.0.113.79", 10),
+                "precondition: the offline account exists");
+        env.data().createPremiumPlayer(premiumUuid, name, "203.0.113.80", "[]");
+        recordUpgradeConflict(offlineUuid, premiumUuid, name);
+
+        FakeConnection conn = connection(name, premiumUuid);
+        PreJoinSession session = new PreJoinSession(conn);
+        session.upgradeChoice = UpgradeConflictService.Choice.KEEP;
+
+        listener.completeUpgradeConflict(conn, premiumUuid, name, session, "zh_CN");
+
+        assertTrue(conn.disconnects.isEmpty(), "an applied keep must let the player stay connected");
+        assertNull(env.data().getPlayer(offlineUuid), "keep must delete the offline record");
+        assertNotNull(env.data().getPlayer(premiumUuid), "keep must retain the premium record");
+        assertFalse(env.accounts().upgradeConflicts().has(premiumUuid, name),
+                "the conflict must be resolved once the choice is applied");
+    }
+
+    /** “取消”：双方记录都保留，同样直接放行；之后玩家按正常登录判断继续 */
+    @Test
+    void cancelChoiceIsAppliedAndThePlayerStaysConnected() {
+        String name = "Canceller";
+        UUID offlineUuid = OfflineUuids.of(name);
+        UUID premiumUuid = UUID.randomUUID();
+        assertNotNull(env.data().createPlayerIfIpAllowed(offlineUuid, "offline-hash", "203.0.113.82", 10),
+                "precondition: the offline account exists");
+        env.data().createPremiumPlayer(premiumUuid, name, "203.0.113.83", "[]");
+        recordUpgradeConflict(offlineUuid, premiumUuid, name);
+
+        FakeConnection conn = connection(name, premiumUuid);
+        PreJoinSession session = new PreJoinSession(conn);
+        session.upgradeChoice = UpgradeConflictService.Choice.CANCEL;
+
+        listener.completeUpgradeConflict(conn, premiumUuid, name, session, "zh_CN");
+
+        assertTrue(conn.disconnects.isEmpty(), "a cancel must not disconnect the player");
+        assertNotNull(env.data().getPlayer(offlineUuid), "cancel must keep the offline record");
+        assertNotNull(env.data().getPlayer(premiumUuid), "cancel must keep the premium record");
+        assertFalse(env.accounts().upgradeConflicts().has(premiumUuid, name),
+                "the conflict must be cleared once cancelled");
+    }
+
+    /** 迁移无法应用（离线记录已不存在）时保底断连，不能把玩家放进一个迁移未完成的世界 */
+    @Test
+    void overwriteFailsClosedWhenTheOfflineRecordIsGone() {
+        String name = "Orphan";
+        UUID premiumUuid = UUID.randomUUID();
+        recordUpgradeConflict(OfflineUuids.of(name), premiumUuid, name);
+
+        FakeConnection conn = connection(name, premiumUuid);
+        PreJoinSession session = new PreJoinSession(conn);
+        session.upgradeChoice = UpgradeConflictService.Choice.OVERWRITE;
+
+        listener.completeUpgradeConflict(conn, premiumUuid, name, session, "zh_CN");
+
+        assertEquals(1, conn.disconnects.size(),
+                "a migration that could not be applied must fall back to disconnecting");
+        assertFalse(conn.disconnects.getFirst().isBlank(),
+                "the disconnect reason must be a non-empty message");
     }
 }

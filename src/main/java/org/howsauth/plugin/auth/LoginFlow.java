@@ -10,6 +10,10 @@ import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
@@ -150,13 +154,67 @@ public final class LoginFlow {
         return resolveUpgradeConflict(deferred.premiumUuid(), deferred.choice());
     }
 
+    /** 等待原版玩家数据文件迁移的上限：正常是一次本地重命名，只在文件被占用时才接近该值 */
+    private static final long DATA_FILE_WAIT_MILLIS = 10_000L;
+
+    /**
+     * 取消升级冲突（世界内 {@code /upgrade cancel}）：只清理冲突与升级标记，
+     * 保留旁观标记——玩家仍处于未登录状态，登录成功后据此恢复游戏模式。
+     * @return true 存在冲突并被取消
+     */
+    public boolean cancelUpgradeConflict(UUID premiumUuid) {
+        UpgradeConflictService.Confirmation conflict = accounts.upgradeConflicts().remove(premiumUuid);
+        if (conflict == null) return false;
+        accounts.clearUpgradePending(conflict.offlineUuid());
+        if (Debug.on()) {
+            Debug.log("auth", "upgrade conflict cancelled for %s", conflict.username());
+        }
+        return true;
+    }
+
     /**
      * 应用玩家对“升级目标 UUID 已有账号”的选择。调用方必须先断开连接。
      * 取消：保留双方记录；不覆盖：删除离线记录但保留目标数据与原版文件；覆盖：离线数据接管目标。
+     * @return true 选择已应用；false 冲突不存在（已被处理/清理）
      */
     public boolean resolveUpgradeConflict(UUID premiumUuid, UpgradeConflictService.Choice choice) {
+        return applyUpgradeChoice(premiumUuid, choice).applied();
+    }
+
+    /**
+     * 应用升级选择，并等待原版玩家数据文件迁移完成。
+     * <p>
+     * Pre-join Dialog 的“覆盖”分支用本方法：玩家不断线直接进服，.dat 迁移必须先于
+     * 服务端加载该 UUID 的玩家数据完成，否则进服后的自动保存会覆盖迁移结果（背包/成就丢失）。
+     * @return true 已应用且文件迁移完成；false 冲突不存在或迁移/等待失败（调用方应断连兜底）
+     */
+    public boolean resolveUpgradeConflictAwaitingData(UUID premiumUuid, UpgradeConflictService.Choice choice) {
+        Resolution resolution = applyUpgradeChoice(premiumUuid, choice);
+        if (!resolution.applied()) return false;
+        try {
+            resolution.dataFiles().get(DATA_FILE_WAIT_MILLIS, TimeUnit.MILLISECONDS);
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        } catch (ExecutionException | TimeoutException e) {
+            plugin.getLogger().warning(I18n.get("log.migrate_failed",
+                    "upgrade player data files: " + e.getMessage()));
+            return false;
+        }
+    }
+
+    /** 升级选择的执行结果：是否应用成功 + 原版数据文件迁移完成信号（无文件迁移时已完成） */
+    private record Resolution(boolean applied, CompletableFuture<Void> dataFiles) {
+        static Resolution rejected() {
+            return new Resolution(false, CompletableFuture.<Void>completedFuture(null));
+        }
+    }
+
+    private Resolution applyUpgradeChoice(UUID premiumUuid, UpgradeConflictService.Choice choice) {
+        CompletableFuture<Void> noDataFiles = CompletableFuture.<Void>completedFuture(null);
         UpgradeConflictService.Confirmation conflict = accounts.upgradeConflicts().remove(premiumUuid);
-        if (conflict == null) return false;
+        if (conflict == null) return Resolution.rejected();
         accounts.clearUpgradePending(conflict.offlineUuid());
         // 冲突阶段玩家可能在世界内被挂起为旁观者；迁移/取消后不应继续恢复旁观态
         sessions.consumeSpectatorPending(conflict.premiumUuid());
@@ -165,7 +223,7 @@ public final class LoginFlow {
         }
         switch (choice) {
             case CANCEL -> {
-                return true;
+                return new Resolution(true, noDataFiles);
             }
             case KEEP -> {
                 boolean ok = dataManager.migrateToPremiumInheritingTarget(conflict.offlineUuid(),
@@ -174,18 +232,22 @@ public final class LoginFlow {
                     plugin.getLogger().warning(I18n.get("log.migrate_failed",
                             "upgrade keep target missing for " + conflict.username()));
                 }
-                return ok;
+                return new Resolution(ok, noDataFiles);
             }
             case OVERWRITE -> {
                 boolean ok = dataManager.migrateToPremium(conflict.offlineUuid(), conflict.premiumUuid(),
                         conflict.username(), conflict.ip(), conflict.properties());
-                if (ok) {
-                    plugin.playerFiles().migrateAsync(conflict.offlineUuid(), conflict.premiumUuid());
+                if (!ok) {
+                    // 失败不能静默：调用方可能丢弃返回值，这里必须留下可诊断的日志
+                    plugin.getLogger().warning(I18n.get("log.migrate_failed",
+                            "upgrade overwrite failed for " + conflict.username()));
+                    return new Resolution(false, noDataFiles);
                 }
-                return ok;
+                return new Resolution(true,
+                        plugin.playerFiles().migrateAsync(conflict.offlineUuid(), conflict.premiumUuid()));
             }
             default -> {
-                return false;
+                return Resolution.rejected();
             }
         }
     }
