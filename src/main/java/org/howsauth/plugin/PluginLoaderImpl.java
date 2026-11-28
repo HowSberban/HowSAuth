@@ -18,7 +18,7 @@ public final class PluginLoaderImpl implements PluginLoader {
 
         // 运行时依赖：数据库驱动、连接池、密码哈希库
         resolver.addDependency(new Dependency(new DefaultArtifact("org.xerial:sqlite-jdbc:3.46.1.3"), null));
-        resolver.addDependency(new Dependency(new DefaultArtifact("com.mysql:mysql-connector-j:8.4.0"), null));
+        resolver.addDependency(new Dependency(new DefaultArtifact("com.mysql:mysql-connector-j:26.10.0"), null));
         resolver.addDependency(new Dependency(new DefaultArtifact("com.zaxxer:HikariCP:5.1.0"), null));
         resolver.addDependency(new Dependency(new DefaultArtifact("org.mindrot:jbcrypt:0.4"), null));
 
