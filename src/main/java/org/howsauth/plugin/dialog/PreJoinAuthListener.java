@@ -220,7 +220,7 @@ public final class PreJoinAuthListener implements Listener {
         if (conflict != null) {
             if (uuid == null) return;
             if (!plugin.config().login().dialogEnabled()
-                    || !PreJoinClientSupport.supportsDialogs(uuid)) {
+                    || PreJoinClientSupport.dialogsUnsupported(uuid)) {
                 // 无 Dialog：放行进入世界，由 JoinAuthFlow 以登录前限制 + 命令完成选择
                 return;
             }
@@ -262,8 +262,8 @@ public final class PreJoinAuthListener implements Listener {
             }
             return;
         }
-        // 客户端是否支持配置阶段 Dialog（<1.21.6 收到 Show Dialog 包会断连，回退聊天栏提示）
-        if (!PreJoinClientSupport.supportsDialogs(uuid)) {
+        // 客户端不支持配置阶段 Dialog（<1.21.6 收到 Show Dialog 包会断连，回退聊天栏提示）
+        if (PreJoinClientSupport.dialogsUnsupported(uuid)) {
             if (Debug.on()) {
                 Debug.log("dialog", "pre-join %s: dialogs unsupported, fallback to chat",
                         Debug.shortId(uuid));

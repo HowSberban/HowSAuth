@@ -25,16 +25,17 @@ final class PreJoinClientSupport {
     }
 
     /**
-     * 客户端是否支持配置阶段 Dialog（协议 >= 1.21.6 / 771）。
+     * 客户端是否不支持配置阶段 Dialog（协议小于 1.21.6 / 771）。
+     * 取否定式命名：两个调用点都以"不支持则回退聊天栏"的形式使用它。
      * 无 ViaVersion 时视为支持：能连上本插件的服务端版本必然 >= 1.21.6
      * （默认 1.21.11+，冒险模式可放宽到 1.21.6，见 HowSAuth#preJoinSupported），
      * 客户端协议匹配该服务端时必然 >= 1.21.6，一定支持 Dialog。
      * 仅在有 ViaVersion（允许旧客户端连新服务端）时，才需用 ViaAPI 按 UUID 查询客户端真实协议版本。
      */
-    static boolean supportsDialogs(UUID playerId) {
+    static boolean dialogsUnsupported(UUID playerId) {
         try {
             if (Bukkit.getPluginManager().getPlugin("ViaVersion") == null) {
-                return true;
+                return false;
             }
             Method getPlayerVersion = viaGetPlayerVersion;
             Object api = viaApiInstance;
@@ -47,9 +48,9 @@ final class PreJoinClientSupport {
                 viaGetPlayerVersion = getPlayerVersion;
             }
             int version = (int) getPlayerVersion.invoke(api, playerId);
-            return version >= 771;
+            return version < 771;
         } catch (Exception e) {
-            return true; // 查询失败保守放行（不阻塞正常玩家），回退到聊天栏在 onJoin 处理
+            return false; // 查询失败保守按"支持"处理（不阻塞正常玩家），回退到聊天栏在 onJoin 处理
         }
     }
 
