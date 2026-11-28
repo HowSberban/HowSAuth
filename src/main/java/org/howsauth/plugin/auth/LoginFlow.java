@@ -160,16 +160,14 @@ public final class LoginFlow {
     /**
      * 取消升级冲突（世界内 {@code /upgrade cancel}）：只清理冲突与升级标记，
      * 保留旁观标记——玩家仍处于未登录状态，登录成功后据此恢复游戏模式。
-     * @return true 存在冲突并被取消
      */
-    public boolean cancelUpgradeConflict(UUID premiumUuid) {
+    public void cancelUpgradeConflict(UUID premiumUuid) {
         UpgradeConflictService.Confirmation conflict = accounts.upgradeConflicts().remove(premiumUuid);
-        if (conflict == null) return false;
+        if (conflict == null) return;
         accounts.clearUpgradePending(conflict.offlineUuid());
         if (Debug.on()) {
             Debug.log("auth", "upgrade conflict cancelled for %s", conflict.username());
         }
-        return true;
     }
 
     /**
@@ -207,12 +205,12 @@ public final class LoginFlow {
     /** 升级选择的执行结果：是否应用成功 + 原版数据文件迁移完成信号（无文件迁移时已完成） */
     private record Resolution(boolean applied, CompletableFuture<Void> dataFiles) {
         static Resolution rejected() {
-            return new Resolution(false, CompletableFuture.<Void>completedFuture(null));
+            return new Resolution(false, CompletableFuture.completedFuture(null));
         }
     }
 
     private Resolution applyUpgradeChoice(UUID premiumUuid, UpgradeConflictService.Choice choice) {
-        CompletableFuture<Void> noDataFiles = CompletableFuture.<Void>completedFuture(null);
+        CompletableFuture<Void> noDataFiles = CompletableFuture.completedFuture(null);
         UpgradeConflictService.Confirmation conflict = accounts.upgradeConflicts().remove(premiumUuid);
         if (conflict == null) return Resolution.rejected();
         accounts.clearUpgradePending(conflict.offlineUuid());

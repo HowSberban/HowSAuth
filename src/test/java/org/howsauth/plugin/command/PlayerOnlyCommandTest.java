@@ -10,11 +10,12 @@ import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
 import org.howsauth.plugin.support.MockBukkitHarness;
+import org.jspecify.annotations.NullMarked;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.mockbukkit.mockbukkit.command.ConsoleCommandSenderMock;
 
 import java.util.concurrent.TimeUnit;
 
@@ -41,7 +42,8 @@ class PlayerOnlyCommandTest {
 
     @Test
     void nonPlayerSenderIsRejectedBeforeTheCommandBodyRuns() {
-        ConsoleCommandSenderMock console = (ConsoleCommandSenderMock) env.server().getConsoleSender();
+        var console = env.server().getConsoleSender();
+        var spawn = env.server().getWorlds().getFirst().getSpawnLocation();
         PlayerOnlyCommand command = new PlayerOnlyCommand() {
             @Override
             protected void run(Player player, String[] args) {
@@ -49,17 +51,23 @@ class PlayerOnlyCommandTest {
             }
         };
 
-        command.execute(new FakeStack(console), new String[0]);
+        command.execute(new FakeStack(console, spawn), new String[0]);
 
         Component message = console.nextComponentMessage();
         assertNotNull(message, "a non-player sender must receive the player-only message");
     }
 
-    /** 最小命令来源：测试路径只用到发送者 */
-    private record FakeStack(CommandSender sender) implements CommandSourceStack {
+    /**
+     * 最小命令来源：测试路径只用到发送者与位置。
+     * {@code CommandSourceStack} 标注为 {@code @ApiStatus.NonExtendable}，测试需要构造它来验证守卫。
+     */
+    @NullMarked
+    @SuppressWarnings("NonExtendableApiUsage")
+    private record FakeStack(CommandSender sender, Location spawn) implements CommandSourceStack {
+
         @Override
         public Location getLocation() {
-            return null;
+            return spawn;
         }
 
         @Override
@@ -68,7 +76,7 @@ class PlayerOnlyCommandTest {
         }
 
         @Override
-        public Entity getExecutor() {
+        public @Nullable Entity getExecutor() {
             return null;
         }
 
@@ -78,7 +86,7 @@ class PlayerOnlyCommandTest {
         }
 
         @Override
-        public CommandSourceStack withExecutor(Entity entity) {
+        public CommandSourceStack withExecutor(Entity executor) {
             return this;
         }
     }

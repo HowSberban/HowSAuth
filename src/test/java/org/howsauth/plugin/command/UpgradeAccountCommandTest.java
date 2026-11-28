@@ -1,6 +1,7 @@
 package org.howsauth.plugin.command;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.howsauth.plugin.HowSAuth;
@@ -33,7 +34,7 @@ class UpgradeAccountCommandTest {
     void setUp() throws Exception {
         env = MockBukkitHarness.start("hsauth-upgrade-command-");
         // 世界内路径依赖 PlayerListener（生产由 onEnable 装配）
-        env.playerListener();
+        assertNotNull(env.playerListener(), "the harness must provide a PlayerListener for in-world flows");
         // 登录收尾会返还保管的末影珍珠，需与 onEnable 一致的依赖
         MockBukkitHarness.inject(HowSAuth.class, "pendingPearlManager", env.plugin(),
                 new PendingPearlManager(env.plugin()));

@@ -30,7 +30,7 @@ public final class RegisterCommand extends PlayerOnlyCommand {
         String confirm = args[1];
 
         // 两次输入一致 + 密码规则；不通过时已回提示
-        if (!PasswordValidator.accepted(plugin, player, password, confirm)) return;
+        if (PasswordValidator.invalid(plugin, player, password, confirm)) return;
 
         // 同 IP 注册数量上限：此处拦截并精确提示；registerAsync 内仍有兜底判定（并发场景）
         var playerIp = SessionStore.clientIp(player);

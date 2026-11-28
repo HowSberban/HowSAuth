@@ -23,14 +23,14 @@ public final class PasswordValidator {
     /**
      * 校验新建密码：两次输入一致且符合规则，供 /register 与 /addpassword 共用。
      * 不通过时已向发送者发送提示，调用方直接 return。
-     * @return true 表示可以继续使用该密码
+     * @return true 表示不可用（已发送消息）
      */
-    public static boolean accepted(HowSAuth plugin, CommandSender sender, String password, String confirm) {
+    public static boolean invalid(HowSAuth plugin, CommandSender sender, String password, String confirm) {
         if (!password.equals(confirm)) {
             sender.sendMessage(I18n.msg("register.password_mismatch", sender));
-            return false;
+            return true;
         }
-        return !invalid(plugin, sender, password);
+        return invalid(plugin, sender, password);
     }
 
     /**
