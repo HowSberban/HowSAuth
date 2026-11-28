@@ -150,14 +150,13 @@ public final class PreJoinAuthListener implements Listener {
     }
 
     /**
-     * 配置阶段升级冲突：弹窗等待选择；选择后先断开连接，再异步执行迁移。
-     * 未选择超时：kick-on-timeout 开启则断连，否则放行进入世界由命令补选。
+     * 注册配置阶段会话：同 UUID 的重连/并发连接会接管旧会话，
+     * 旧会话标记踢出并释放闭锁，避免其回调失效后遗留阻塞线程。
      */
-    private void handleUpgradeConflict(PlayerConfigurationConnection conn, UUID sessionUuid,
-                                       UUID premiumUuid, String name) {
+    private PreJoinSession openSession(UUID uuid, PlayerConfigurationConnection conn) {
         PreJoinSession session = new PreJoinSession(conn);
         synchronized (configSessions) {
-            PreJoinSession previous = configSessions.put(sessionUuid, session);
+            PreJoinSession previous = configSessions.put(uuid, session);
             if (previous != null) {
                 previous.kicked = true;
                 previous.latch.countDown();
@@ -165,6 +164,16 @@ public final class PreJoinAuthListener implements Listener {
                         PreJoinClientSupport.resolveLocale(previous.connection)));
             }
         }
+        return session;
+    }
+
+    /**
+     * 配置阶段升级冲突：弹窗等待选择；选择后先断开连接，再异步执行迁移。
+     * 未选择超时：kick-on-timeout 开启则断连，否则放行进入世界由命令补选。
+     */
+    private void handleUpgradeConflict(PlayerConfigurationConnection conn, UUID sessionUuid,
+                                       UUID premiumUuid, String name) {
+        PreJoinSession session = openSession(sessionUuid, conn);
         String locale = PreJoinClientSupport.resolveLocale(conn);
         try {
             dialogs.showUpgradeConflict(session, sessionUuid, locale);
@@ -364,17 +373,7 @@ public final class PreJoinAuthListener implements Listener {
             }
         }
 
-        PreJoinSession session = new PreJoinSession(conn);
-        synchronized (configSessions) {
-            PreJoinSession previous = configSessions.put(uuid, session);
-            if (previous != null) {
-                // 同 UUID 重连/并发配置连接：终止旧等待，避免旧回调失效后遗留阻塞线程
-                previous.kicked = true;
-                previous.latch.countDown();
-                previous.connection.disconnect(I18n.msgForLocale("listener.login_timeout",
-                        PreJoinClientSupport.resolveLocale(previous.connection)));
-            }
-        }
+        PreJoinSession session = openSession(uuid, conn);
         // 提为方法作用域：超时断连时仍需玩家语言
         String locale = PreJoinClientSupport.resolveLocale(conn);
         try {

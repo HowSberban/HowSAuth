@@ -34,12 +34,8 @@ public final class AddPasswordCommand extends PlayerOnlyCommand {
         String password = args[0];
         String confirm = args[1];
 
-        if (!password.equals(confirm)) {
-            player.sendMessage(I18n.msg("register.password_mismatch", player));
-            return;
-        }
-
-        if (PasswordValidator.invalid(plugin, player, password)) return;
+        // 两次输入一致 + 密码规则；不通过时已回提示
+        if (!PasswordValidator.accepted(plugin, player, password, confirm)) return;
 
         // 异步设置：bcrypt 哈希耗时，避免阻塞玩家区域线程；回调在玩家区域线程执行
         plugin.loginFlow().addPasswordAsync(player, password, success ->

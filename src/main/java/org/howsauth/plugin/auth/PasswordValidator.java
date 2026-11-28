@@ -21,6 +21,19 @@ public final class PasswordValidator {
     }
 
     /**
+     * 校验新建密码：两次输入一致且符合规则，供 /register 与 /addpassword 共用。
+     * 不通过时已向发送者发送提示，调用方直接 return。
+     * @return true 表示可以继续使用该密码
+     */
+    public static boolean accepted(HowSAuth plugin, CommandSender sender, String password, String confirm) {
+        if (!password.equals(confirm)) {
+            sender.sendMessage(I18n.msg("register.password_mismatch", sender));
+            return false;
+        }
+        return !invalid(plugin, sender, password);
+    }
+
+    /**
      * 校验密码规则，返回格式化后的错误消息。
      * @return null 表示合法；非 null 为错误消息（Dialog 直接显示在窗口内）
      */
