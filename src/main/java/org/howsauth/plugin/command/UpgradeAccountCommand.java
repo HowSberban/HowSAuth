@@ -56,6 +56,10 @@ public final class UpgradeAccountCommand implements BasicCommand {
                 player.sendMessage(I18n.msg("upgrade.conflict_usage", player));
                 return;
             }
+            if (choice == UpgradeConflictService.Choice.CANCEL) {
+                cancelConflict(player, conflict);
+                return;
+            }
             // 先记录选择并踢出；实际迁移在 PlayerQuitEvent 收尾时执行
             plugin.accounts().upgradeConflicts().defer(uuid, conflict.premiumUuid(), choice);
             player.kick(I18n.msg("upgrade.conflict_kicked", player));
@@ -91,5 +95,17 @@ public final class UpgradeAccountCommand implements BasicCommand {
         } else {
             player.sendMessage(I18n.msg("upgrade.cancelled", player));
         }
+    }
+
+    /**
+     * 世界内取消升级冲突：不踢出，清掉冲突后回到未登录状态，
+     * 并立即按正常登录判断继续——正版/会话命中则免密登录，否则照常挂起等待验证。
+     * <p>
+     * 包可见：测试可直接驱动，无需构造命令栈。
+     */
+    void cancelConflict(Player player, UpgradeConflictService.Confirmation conflict) {
+        plugin.loginFlow().cancelUpgradeConflict(conflict.premiumUuid());
+        player.sendMessage(I18n.msg("upgrade.cancelled", player));
+        plugin.playerListener().resumeAuth(player);
     }
 }

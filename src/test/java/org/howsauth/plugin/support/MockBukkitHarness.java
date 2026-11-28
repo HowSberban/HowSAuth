@@ -24,6 +24,7 @@ import org.howsauth.plugin.auth.SessionStore;
 import org.howsauth.plugin.auth.Totp;
 import org.howsauth.plugin.auth.TwoFactorAuth;
 import org.howsauth.plugin.listener.AuthReminder;
+import org.howsauth.plugin.listener.PlayerListener;
 import org.howsauth.plugin.config.ConfigManager;
 import org.howsauth.plugin.data.PlayerDataManager;
 import org.jetbrains.annotations.NotNull;
@@ -72,6 +73,8 @@ public final class MockBukkitHarness implements AutoCloseable {
     private final MutableClock clock;
     // 未登录提示提醒服务：按需构造（见 authReminder()），生产由 onEnable 装配
     private AuthReminder authReminder;
+    // 进入世界后的认证流程：按需构造（见 playerListener()），生产由 onEnable 装配
+    private PlayerListener playerListener;
 
     private MockBukkitHarness(Path tempDir, ServerMock server, HowSAuth plugin, ConfigManager config,
                               PlayerDataManager data, AuthManager auth, MutableClock clock) {
@@ -227,6 +230,20 @@ public final class MockBukkitHarness implements AutoCloseable {
             inject(HowSAuth.class, "authReminder", plugin, authReminder);
         }
         return authReminder;
+    }
+
+    /**
+     * 进入世界后的认证流程（{@link PlayerListener}）：生产由 onEnable 装配。
+     * 世界内路径（如取消升级冲突后重新走登录判断）经 {@code plugin.playerListener()} 取用，
+     * 未回填时该访问器为 null。
+     */
+    public PlayerListener playerListener() {
+        if (playerListener == null) {
+            playerListener = new PlayerListener(plugin, sessions(), failProtection(), twoFactor(),
+                    locations(), accounts(), loginFlow(), authReminder());
+            inject(HowSAuth.class, "playerListener", plugin, playerListener);
+        }
+        return playerListener;
     }
 
     /** 注册一个使用同步实体调度器的玩家（addPasswordAsync 等依赖 player.getScheduler()） */

@@ -69,6 +69,14 @@ public final class PlayerListener implements Listener {
         joinAuthFlow.beginAuthFlow(player);
     }
 
+    /**
+     * 已进入世界的玩家重新走一次登录入口判断（符合免密条件则直接登录）。
+     * 供"世界内取消升级冲突"使用：取消后玩家回到未登录状态。
+     */
+    public void resumeAuth(Player player) {
+        joinAuthFlow.resumeAuth(player);
+    }
+
     /** 配置热重载后重新挂起所有未登录玩家。 */
     public void refreshPendingPlayers() {
         joinAuthFlow.refreshPendingPlayers();
