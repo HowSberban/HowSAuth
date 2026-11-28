@@ -85,16 +85,11 @@ final class JoinAuthFlow {
             }
         }
 
-        resumeAuth(player);
+        continueJoin(player);
     }
 
-    /**
-     * 已进入世界的玩家按登录入口判断完成免密登录或挂起。
-     * <p>
-     * {@code onJoin} 与"世界内取消升级冲突"共用同一套判断：取消后玩家回到未登录状态，
-     * 符合免密条件（正版/会话命中）就直接登录，否则照常挂起等待密码/验证码。
-     */
-    void resumeAuth(Player player) {
+    /** 进入世界后的登录入口判断：正版/会话/2FA/注册，onJoin 专用。 */
+    private void continueJoin(Player player) {
         LoginEntryResolver.LoginEntry entry = resolveEntry(player);
         // 正版玩家免密登录：跳过密码验证，直接标记为已登录
         if (entry.premium()) {

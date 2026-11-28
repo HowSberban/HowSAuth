@@ -162,12 +162,7 @@ public final class LoginFlow {
      * 保留旁观标记——玩家仍处于未登录状态，登录成功后据此恢复游戏模式。
      */
     public void cancelUpgradeConflict(UUID premiumUuid) {
-        UpgradeConflictService.Confirmation conflict = accounts.upgradeConflicts().remove(premiumUuid);
-        if (conflict == null) return;
-        accounts.clearUpgradePending(conflict.offlineUuid());
-        if (Debug.on()) {
-            Debug.log("auth", "upgrade conflict cancelled for %s", conflict.username());
-        }
+        removeConflict(premiumUuid, false);
     }
 
     /**
@@ -210,16 +205,29 @@ public final class LoginFlow {
         }
     }
 
+    /**
+     * 移除冲突并清理升级标记。
+     * @param consumeSpectator true 用于已进入世界的迁移/取消；世界内取消保留旁观标记，
+     *                         由退出清理或后续登录收尾处理
+     */
+    private UpgradeConflictService.Confirmation removeConflict(UUID premiumUuid, boolean consumeSpectator) {
+        UpgradeConflictService.Confirmation conflict = accounts.upgradeConflicts().remove(premiumUuid);
+        if (conflict == null) return null;
+        accounts.clearUpgradePending(conflict.offlineUuid());
+        if (consumeSpectator) {
+            sessions.consumeSpectatorPending(conflict.premiumUuid());
+        }
+        if (Debug.on()) {
+            Debug.log("auth", "upgrade conflict removed for %s (consumeSpectator=%s)",
+                    conflict.username(), consumeSpectator);
+        }
+        return conflict;
+    }
+
     private Resolution applyUpgradeChoice(UUID premiumUuid, UpgradeConflictService.Choice choice) {
         CompletableFuture<Void> noDataFiles = CompletableFuture.completedFuture(null);
-        UpgradeConflictService.Confirmation conflict = accounts.upgradeConflicts().remove(premiumUuid);
+        UpgradeConflictService.Confirmation conflict = removeConflict(premiumUuid, true);
         if (conflict == null) return Resolution.rejected();
-        accounts.clearUpgradePending(conflict.offlineUuid());
-        // 冲突阶段玩家可能在世界内被挂起为旁观者；迁移/取消后不应继续恢复旁观态
-        sessions.consumeSpectatorPending(conflict.premiumUuid());
-        if (Debug.on()) {
-            Debug.log("auth", "upgrade conflict for %s: choice=%s", conflict.username(), choice);
-        }
         switch (choice) {
             case CANCEL -> {
                 return new Resolution(true, noDataFiles);
