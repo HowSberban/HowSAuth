@@ -198,36 +198,44 @@ public final class PreJoinAuthListener implements Listener {
     /**
      * 升级冲突等待结束后的收尾：应用玩家选择。
      * <p>
-     * “覆盖”在配置阶段内完成迁移（DB + 原版数据文件）后直接放行：玩家尚在配置阶段、
-     * 未进入世界，此处的迁移不与服务端的玩家数据读写竞争，因此无需断线重连。
-     * 其余选择仍先断连再异步迁移。
+     * 覆盖/不覆盖在配置阶段内应用完成后直接放行：玩家尚在配置阶段、未进入世界，
+     * 此处的迁移不与服务端的玩家数据读写竞争，因此无需断线重连。
+     * 取消必须断开：当前连接已经是目标正版 UUID，只有重新连接才能回到离线账号。
+     * <p>
+     * 名字认领只在断连/被接管时释放；继续进入世界的连接由 onJoin 统一释放。
      * <p>
      * 包可见：测试可直接注入选择结果驱动本方法，无需真实弹窗。
      */
     void completeUpgradeConflict(PlayerConfigurationConnection conn, UUID premiumUuid,
                                  String name, PreJoinSession session, String locale) {
-        nameClaims.release(name, conn);
         // 被接管的旧会话：连接已被断开，本次选择不再生效
-        if (session.kicked) return;
-        // 窗口发送失败：与普通登录路径同口径，放行进世界由 /upgrade 完成选择
-        if (session.fallback) return;
+        if (session.kicked) {
+            nameClaims.release(name, conn);
+            return;
+        }
         UpgradeConflictService.Choice choice = session.upgradeChoice;
         if (!conn.isConnected()) {
             // 客户端已离开：没人等待结果，但玩家已经做出的选择仍要落地
-            if (choice != null) {
+            nameClaims.release(name, conn);
+            if (choice == UpgradeConflictService.Choice.CANCEL) {
+                plugin.loginFlow().cancelUpgradeConflict(premiumUuid);
+            } else if (choice != null) {
                 plugin.loginFlow().resolveUpgradeConflict(premiumUuid, choice);
             }
             return;
         }
+        // 窗口发送失败：与普通登录路径同口径，放行进世界由 /upgrade 完成选择。
+        // 认领保留到 onJoin 释放，避免配置阶段末尾出现同名竞争。
+        if (session.fallback) return;
         if (choice == null) {
             // 未选择即超时：kick-on-timeout 关闭时放行进世界由 /upgrade 补选
             if (plugin.config().login().kickOnTimeout()) {
-                conn.disconnect(I18n.msgForLocale("listener.login_timeout", locale));
+                disconnectAndRelease(conn, name, "listener.login_timeout", locale);
             }
             return;
         }
         if (choice == UpgradeConflictService.Choice.OVERWRITE) {
-            // 覆盖：迁移完成后再放行，玩家无需断线重连
+            // 覆盖：文件迁移完成后再放行，玩家无需断线重连
             if (plugin.loginFlow().resolveUpgradeConflictAwaitingData(premiumUuid, choice)) {
                 if (Debug.on()) {
                     Debug.log("dialog", "upgrade conflict for %s: overwrite applied, continuing into world",
@@ -235,20 +243,31 @@ public final class PreJoinAuthListener implements Listener {
                 }
                 return;
             }
-            conn.disconnect(I18n.msgForLocale("upgrade.migration_failed", locale));
+            disconnectAndRelease(conn, name, "upgrade.migration_failed", locale);
             return;
         }
-        // 不覆盖 / 取消：只改内存与落库队列，配置阶段内应用完成后直接放行，无需断线
+        if (choice == UpgradeConflictService.Choice.CANCEL) {
+            // 取消后当前连接仍是目标正版 UUID；必须断线，重连时才能回到离线账号
+            plugin.loginFlow().cancelUpgradeConflict(premiumUuid);
+            disconnectAndRelease(conn, name, "upgrade.cancel_kicked", locale);
+            return;
+        }
+        // 不覆盖：只删除离线记录，保留目标正版数据，配置阶段内应用完成后直接放行
         boolean applied = plugin.loginFlow().resolveUpgradeConflict(premiumUuid, choice);
-        // 取消不产生数据变更：冲突已被并发清理（返回 false）时结果同样成立
-        if (applied || choice == UpgradeConflictService.Choice.CANCEL) {
+        if (applied) {
             if (Debug.on()) {
                 Debug.log("dialog", "upgrade conflict for %s: %s applied, continuing into world",
                         Debug.shortId(premiumUuid), choice);
             }
             return;
         }
-        conn.disconnect(I18n.msgForLocale("upgrade.migration_failed", locale));
+        disconnectAndRelease(conn, name, "upgrade.migration_failed", locale);
+    }
+
+    private void disconnectAndRelease(PlayerConfigurationConnection conn, String name,
+                                      String messageKey, String locale) {
+        nameClaims.release(name, conn);
+        conn.disconnect(I18n.msgForLocale(messageKey, locale));
     }
 
     /**

@@ -89,14 +89,13 @@ public final class UpgradeAccountCommand extends PlayerOnlyCommand {
     }
 
     /**
-     * 世界内取消升级冲突：不踢出，清掉冲突后回到未登录状态，
-     * 并立即按正常登录判断继续——正版/会话命中则免密登录，否则照常挂起等待验证。
+     * 世界内取消升级冲突：清掉冲突与升级标记后踢出。
+     * 当前连接已经是目标正版 UUID，只有重新连接才能回到离线账号。
      * <p>
      * 包可见：测试可直接驱动，无需构造命令栈。
      */
     void cancelConflict(Player player, UpgradeConflictService.Confirmation conflict) {
         plugin.loginFlow().cancelUpgradeConflict(conflict.premiumUuid());
-        player.sendMessage(I18n.msg("upgrade.cancelled", player));
-        plugin.playerListener().resumeAuth(player);
+        player.kick(I18n.msg("upgrade.cancel_kicked", player));
     }
 }

@@ -154,8 +154,8 @@ public final class LoginFlow {
         return resolveUpgradeConflict(deferred.premiumUuid(), deferred.choice());
     }
 
-    /** 等待原版玩家数据文件迁移的上限：正常是一次本地重命名，只在文件被占用时才接近该值 */
-    private static final long DATA_FILE_WAIT_MILLIS = 10_000L;
+    /** 等待原版玩家数据文件迁移的上限：三个文件各自最多重试 5 秒，另留余量 */
+    private static final long DATA_FILE_WAIT_MILLIS = 20_000L;
 
     /**
      * 取消升级冲突（世界内 {@code /upgrade cancel}）：只清理冲突与升级标记，
@@ -171,7 +171,8 @@ public final class LoginFlow {
     }
 
     /**
-     * 应用玩家对“升级目标 UUID 已有账号”的选择。调用方必须先断开连接。
+     * 应用玩家对“升级目标 UUID 已有账号”的选择。
+     * 世界内调用方必须先断开连接；配置阶段调用方尚未进入世界，可同步应用后继续。
      * 取消：保留双方记录；不覆盖：删除离线记录但保留目标数据与原版文件；覆盖：离线数据接管目标。
      * @return true 选择已应用；false 冲突不存在（已被处理/清理）
      */

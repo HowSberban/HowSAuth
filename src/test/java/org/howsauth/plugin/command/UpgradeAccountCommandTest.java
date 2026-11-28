@@ -1,13 +1,9 @@
 package org.howsauth.plugin.command;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import org.howsauth.plugin.HowSAuth;
 import org.howsauth.plugin.OfflineUuids;
 import org.howsauth.plugin.auth.UpgradeConflictService;
-import org.howsauth.plugin.pearl.PendingPearlManager;
 import org.howsauth.plugin.support.MockBukkitHarness;
 import org.howsauth.plugin.support.MockBukkitHarness.TestPlayerMock;
 import org.junit.jupiter.api.AfterEach;
@@ -21,8 +17,8 @@ import java.util.concurrent.TimeUnit;
 /**
  * 世界内升级冲突选择（{@code /upgrade keep|confirm|cancel}）的行为回归。
  * <p>
- * 取消与另外两个选择不同：它不产生数据变更，因此不踢出玩家，而是回到未登录状态，
- * 再按正常登录判断继续——正版/会话命中就直接免密登录。
+ * 取消不产生数据变更，但当前连接已经是目标正版 UUID，必须踢出后重新连接，
+ * 玩家才能回到原离线账号。
  */
 @Timeout(value = 60, unit = TimeUnit.SECONDS)
 class UpgradeAccountCommandTest {
@@ -33,11 +29,6 @@ class UpgradeAccountCommandTest {
     @BeforeEach
     void setUp() throws Exception {
         env = MockBukkitHarness.start("hsauth-upgrade-command-");
-        // 世界内路径依赖 PlayerListener（生产由 onEnable 装配）
-        assertNotNull(env.playerListener(), "the harness must provide a PlayerListener for in-world flows");
-        // 登录收尾会返还保管的末影珍珠，需与 onEnable 一致的依赖
-        MockBukkitHarness.inject(HowSAuth.class, "pendingPearlManager", env.plugin(),
-                new PendingPearlManager(env.plugin()));
         command = new UpgradeAccountCommand(env.plugin());
     }
 
@@ -48,9 +39,9 @@ class UpgradeAccountCommandTest {
         }
     }
 
-    /** 正版玩家取消升级冲突后应立即免密登录，且不会被踢出 */
+    /** 取消升级冲突后必须踢出，重连时才可能回到离线账号 */
     @Test
-    void cancelConflictLogsThePremiumPlayerInWithoutKicking() {
+    void cancelConflictKicksInsteadOfLoggingInAsPremium() {
         TestPlayerMock player = env.addScheduledPlayer("Resumer");
         UUID premiumUuid = player.getUniqueId();
         env.data().createPremiumPlayer(premiumUuid, "Resumer", "203.0.113.81", "[]");
@@ -61,9 +52,9 @@ class UpgradeAccountCommandTest {
         command.cancelConflict(player, conflict);
 
         assertFalse(env.accounts().upgradeConflicts().has(premiumUuid, "Resumer"),
-                "the conflict must be cleared so the player can continue");
-        assertTrue(env.sessions().isLoggedIn(premiumUuid),
-                "a premium player must be logged in again right after cancelling the upgrade");
-        assertTrue(player.isOnline(), "cancelling the upgrade must not kick the player");
+                "the conflict must be cleared before reconnecting as the offline account");
+        assertFalse(env.sessions().isLoggedIn(premiumUuid),
+                "cancel must not log the player in as the target premium account");
+        assertFalse(player.isOnline(), "cancelling the upgrade must kick the player");
     }
 }

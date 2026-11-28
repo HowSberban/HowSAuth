@@ -44,8 +44,8 @@ import java.util.concurrent.TimeUnit;
  * {@code onConfigure}，配一个最小的 {@link PlayerConfigurationConnection} 实现观察 {@code disconnect}
  * 是否发生——不需要事件总线，也不需要真实客户端。
  * <p>
- * <b>刻意只覆盖"早退"分支</b>：这些分支只依赖配置、名字认领表与会话/2FA 状态，不进入 Dialog 窗口，
- * 因此不会引入线程等待导致的时序漂移。走到 Dialog 阻塞窗口的分支需要真实弹窗回调才能推进，不在本测试范围。
+ * 覆盖入口"早退"分支，以及升级冲突等待结束后的收尾；不驱动真实 Dialog 回调。
+ * 这些用例只依赖配置、名字认领表、会话/2FA 状态与可注入的选择结果，不引入真实客户端时序。
  * <p>
  * 重点锁住两处注释里写明的安全约束：
  * <ul>
@@ -461,9 +461,9 @@ class PreJoinAuthListenerConfigureTest {
                 "the conflict must be resolved once the choice is applied");
     }
 
-    /** “取消”：双方记录都保留，同样直接放行；之后玩家按正常登录判断继续 */
+    /** “取消”：双方记录都保留，并断开当前正版连接，重连后才能回到离线账号 */
     @Test
-    void cancelChoiceIsAppliedAndThePlayerStaysConnected() {
+    void cancelChoiceDisconnectsAndKeepsBothRecords() {
         String name = "Canceller";
         UUID offlineUuid = OfflineUuids.of(name);
         UUID premiumUuid = UUID.randomUUID();
@@ -478,7 +478,10 @@ class PreJoinAuthListenerConfigureTest {
 
         listener.completeUpgradeConflict(conn, premiumUuid, name, session, "zh_CN");
 
-        assertTrue(conn.disconnects.isEmpty(), "a cancel must not disconnect the player");
+        assertEquals(1, conn.disconnects.size(),
+                "a cancel must disconnect so the player can reconnect as the offline account");
+        assertFalse(conn.disconnects.getFirst().isBlank(),
+                "the cancel disconnect reason must be a non-empty message");
         assertNotNull(env.data().getPlayer(offlineUuid), "cancel must keep the offline record");
         assertNotNull(env.data().getPlayer(premiumUuid), "cancel must keep the premium record");
         assertFalse(env.accounts().upgradeConflicts().has(premiumUuid, name),
