@@ -94,12 +94,12 @@ public final class PlayerInjector {
      * @param ip   玩家 IP
      * @return null 表示允许继续；非 null 为应断开给客户端的理由（透传其他插件设置的踢出消息）
      */
-    // AsyncPlayerPreLoginEvent 标记为 Experimental/removal，实际为登录流程必需的公开 API
     public CompletableFuture<Component> fireAsyncPreLogin(String name, UUID uuid, String ip) {
         return CompletableFuture.supplyAsync(() -> {
             try {
                 InetAddress address = InetAddress.getByName(ip);
-                AsyncPlayerPreLoginEvent event = new AsyncPlayerPreLoginEvent(name, address, uuid);
+                // 三参构造器已标记待删除，改用带 transferred 的保留重载；本插件不处理代理转移，恒为 false
+                AsyncPlayerPreLoginEvent event = new AsyncPlayerPreLoginEvent(name, address, uuid, false);
                 event.callEvent();
                 if (event.getLoginResult() == AsyncPlayerPreLoginEvent.Result.ALLOWED) {
                     return null;
