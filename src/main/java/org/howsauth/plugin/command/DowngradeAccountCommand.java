@@ -1,12 +1,8 @@
 package org.howsauth.plugin.command;
 
-import io.papermc.paper.command.brigadier.BasicCommand;
-import io.papermc.paper.command.brigadier.CommandSourceStack;
 import org.howsauth.plugin.HowSAuth;
 import org.howsauth.plugin.I18n;
-import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
-import org.jetbrains.annotations.NotNull;
 
 import java.util.UUID;
 
@@ -16,7 +12,7 @@ import java.util.UUID;
  * 此后以密码或验证码登录（降级前须已设置密码或绑定 2FA，否则降级后无法登录）；
  * /downgrade cancel 取消已提交的降级标记
  */
-public final class DowngradeAccountCommand implements BasicCommand {
+public final class DowngradeAccountCommand extends PlayerOnlyCommand {
 
     private final HowSAuth plugin;
 
@@ -25,12 +21,7 @@ public final class DowngradeAccountCommand implements BasicCommand {
     }
 
     @Override
-    public void execute(CommandSourceStack stack, String @NotNull [] args) {
-        CommandSender sender = stack.getSender();
-        if (!(sender instanceof Player player)) {
-            sender.sendMessage(I18n.msg("command.player_only"));
-            return;
-        }
+    protected void run(Player player, String[] args) {
         if (!plugin.sessions().isLoggedIn(player)) {
             player.sendMessage(I18n.msg("listener.must_login", player));
             return;

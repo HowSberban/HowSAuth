@@ -1,17 +1,13 @@
 package org.howsauth.plugin.command;
 
-import io.papermc.paper.command.brigadier.BasicCommand;
-import io.papermc.paper.command.brigadier.CommandSourceStack;
 import org.howsauth.plugin.I18n;
 import org.howsauth.plugin.auth.LoginFlow;
 import org.howsauth.plugin.auth.AccountLifecycle;
 import org.howsauth.plugin.auth.LogoutLocation;
 import org.howsauth.plugin.auth.SessionStore;
-import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
-import org.jetbrains.annotations.NotNull;
 
-public final class LoginCommand implements BasicCommand {
+public final class LoginCommand extends PlayerOnlyCommand {
 
     private final LoginFlow loginFlow;
     private final SessionStore sessions;
@@ -26,13 +22,7 @@ public final class LoginCommand implements BasicCommand {
     }
 
     @Override
-    public void execute(CommandSourceStack stack, String @NotNull [] args) {
-        CommandSender sender = stack.getSender();
-        if (!(sender instanceof Player player)) {
-            sender.sendMessage(I18n.msg("command.player_only"));
-            return;
-        }
-
+    protected void run(Player player, String[] args) {
         if (sessions.isLoggedIn(player)) {
             player.sendMessage(I18n.msg("login.already_logged_in", player));
             return;

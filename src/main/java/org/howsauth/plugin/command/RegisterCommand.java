@@ -1,16 +1,12 @@
 package org.howsauth.plugin.command;
 
-import io.papermc.paper.command.brigadier.BasicCommand;
-import io.papermc.paper.command.brigadier.CommandSourceStack;
 import org.howsauth.plugin.HowSAuth;
 import org.howsauth.plugin.I18n;
 import org.howsauth.plugin.auth.SessionStore;
 import org.howsauth.plugin.auth.PasswordValidator;
-import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
-import org.jetbrains.annotations.NotNull;
 
-public final class RegisterCommand implements BasicCommand {
+public final class RegisterCommand extends PlayerOnlyCommand {
 
     private final HowSAuth plugin;
 
@@ -19,13 +15,7 @@ public final class RegisterCommand implements BasicCommand {
     }
 
     @Override
-    public void execute(CommandSourceStack stack, String @NotNull [] args) {
-        CommandSender sender = stack.getSender();
-        if (!(sender instanceof Player player)) {
-            sender.sendMessage(I18n.msg("command.player_only"));
-            return;
-        }
-
+    protected void run(Player player, String[] args) {
         if (args.length < 2) {
             player.sendMessage(I18n.msg("register.usage", player));
             return;

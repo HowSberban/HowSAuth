@@ -1,13 +1,9 @@
 package org.howsauth.plugin.command;
 
-import io.papermc.paper.command.brigadier.BasicCommand;
-import io.papermc.paper.command.brigadier.CommandSourceStack;
 import org.howsauth.plugin.HowSAuth;
 import org.howsauth.plugin.I18n;
 import org.howsauth.plugin.auth.UpgradeConflictService;
-import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
-import org.jetbrains.annotations.NotNull;
 
 import java.util.UUID;
 
@@ -18,7 +14,7 @@ import java.util.UUID;
  * 若正版验证发现目标 UUID 已有账号，升级流程暂停并提示选择：
  * /upgrade confirm 覆盖、/upgrade keep 不覆盖、/upgrade cancel 取消。
  */
-public final class UpgradeAccountCommand implements BasicCommand {
+public final class UpgradeAccountCommand extends PlayerOnlyCommand {
 
     private final HowSAuth plugin;
 
@@ -27,12 +23,7 @@ public final class UpgradeAccountCommand implements BasicCommand {
     }
 
     @Override
-    public void execute(CommandSourceStack stack, String @NotNull [] args) {
-        CommandSender sender = stack.getSender();
-        if (!(sender instanceof Player player)) {
-            sender.sendMessage(I18n.msg("command.player_only"));
-            return;
-        }
+    protected void run(Player player, String[] args) {
         UUID uuid = player.getUniqueId();
         UpgradeConflictService.Confirmation conflict = plugin.accounts().upgradeConflicts()
                 .find(uuid, player.getName());

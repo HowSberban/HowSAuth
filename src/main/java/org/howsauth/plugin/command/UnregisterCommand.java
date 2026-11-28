@@ -1,12 +1,8 @@
 package org.howsauth.plugin.command;
 
-import io.papermc.paper.command.brigadier.BasicCommand;
-import io.papermc.paper.command.brigadier.CommandSourceStack;
 import org.howsauth.plugin.HowSAuth;
 import org.howsauth.plugin.I18n;
-import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
-import org.jetbrains.annotations.NotNull;
 
 import java.util.Map;
 import java.util.UUID;
@@ -18,7 +14,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * 第二步 /unregister confirm 二次确认后删除。
  * 管理员删除他人账号走 /hsauth unreg
  */
-public final class UnregisterCommand implements BasicCommand {
+public final class UnregisterCommand extends PlayerOnlyCommand {
 
     /** 注销确认窗口（秒）：凭据验证通过后须在此时间内 confirm，超时作废需重新验证 */
     private static final long CONFIRM_WINDOW_SECONDS = 60;
@@ -36,13 +32,7 @@ public final class UnregisterCommand implements BasicCommand {
     }
 
     @Override
-    public void execute(CommandSourceStack stack, String @NotNull [] args) {
-        CommandSender sender = stack.getSender();
-        if (!(sender instanceof Player player)) {
-            sender.sendMessage(I18n.msg("command.player_only"));
-            return;
-        }
-
+    protected void run(Player player, String[] args) {
         if (!plugin.sessions().isLoggedIn(player)) {
             player.sendMessage(I18n.msg("listener.must_login", player));
             return;
