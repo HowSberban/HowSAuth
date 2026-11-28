@@ -76,7 +76,10 @@ final class QuitHandler {
             Debug.log("flow", "quit cleanup for %s: clearing session state (MONITOR, after message decision)", event.getPlayer().getName());
         }
         loginFlow.clearSession(event.getPlayer());
-        // 世界内升级选择延迟到退出事件后执行，确保玩家保存流程已经启动
-        loginFlow.resolveDeferredUpgradeConflict(event.getPlayer().getUniqueId());
+        // 世界内升级选择延迟到退出事件后执行，确保玩家保存流程已经启动。
+        // false 表示本次退出没有待处理选择（或被并发清理）；失败详情由 LoginFlow 内部记录
+        if (loginFlow.resolveDeferredUpgradeConflict(event.getPlayer().getUniqueId()) && Debug.on()) {
+            Debug.log("flow", "deferred upgrade choice resolved for %s", event.getPlayer().getName());
+        }
     }
 }

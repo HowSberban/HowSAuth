@@ -130,12 +130,6 @@ public final class SessionStore {
         loginSessions.remove(uuid);
     }
 
-    /** 登录会话是否命中（免输密码）：上次验证 IP 与当前一致，且未超过失效时间 */
-    public boolean hasSession(Player player) {
-        if (player.getAddress() == null) return false;
-        return hasSession(player.getUniqueId(), clientIp(player));
-    }
-
     /** 登录会话是否命中（无需 Player 对象，用于 AsyncPlayerSpawnLocationEvent） */
     public boolean hasSession(UUID uuid, String ip) {
         if (!configManager.login().sessionEnabled()) {
