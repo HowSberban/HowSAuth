@@ -162,25 +162,34 @@ public final class PlayerFiles {
      */
     public CompletableFuture<Void> migrateAsync(UUID fromUuid, UUID toUuid) {
         CompletableFuture<Void> completion = new CompletableFuture<>();
-        Bukkit.getAsyncScheduler().runNow(plugin, task -> {
-            try {
-                migrateFiles(fromUuid, toUuid);
-                completion.complete(null);
-            } catch (RuntimeException e) {
-                // 逐文件失败已在内部告警；这里只把未预期异常交给等待方
-                completion.completeExceptionally(e);
-            }
-        });
+        try {
+            Bukkit.getAsyncScheduler().runNow(plugin, task -> {
+                try {
+                    if (migrateFiles(fromUuid, toUuid)) {
+                        completion.complete(null);
+                    } else {
+                        completion.completeExceptionally(new IllegalStateException(
+                                "player data file migration failed: " + fromUuid + " -> " + toUuid));
+                    }
+                } catch (RuntimeException e) {
+                    // 逐文件失败已在内部告警；这里只把未预期异常交给等待方
+                    completion.completeExceptionally(e);
+                }
+            });
+        } catch (RuntimeException e) {
+            // 调度器拒绝任务（插件正在禁用等）：不能让等待方永远等不到结果
+            completion.completeExceptionally(e);
+        }
         return completion;
     }
 
     /** 迁移三件套（.dat / advancements / stats）；只在异步调度器线程执行 */
-    private void migrateFiles(UUID fromUuid, UUID toUuid) {
+    private boolean migrateFiles(UUID fromUuid, UUID toUuid) {
         World world = Bukkit.getWorlds().getFirst();
         File worldRoot = worldRoot(world);
         if (worldRoot == null) {
             plugin.getLogger().warning(I18n.get("log.player_data_dir_not_found", world.getWorldFolder().getAbsolutePath()));
-            return;
+            return false;
         }
         String[] dirs = playerDataDirs();
         File dataDir = new File(worldRoot, dirs[0]);
@@ -188,33 +197,38 @@ public final class PlayerFiles {
         if (!dataDir.isDirectory()) {
             plugin.getLogger().warning(I18n.get("log.player_data_dir_missing", dataDir.getAbsolutePath()));
         }
-        renamePlayerFile(dataDir, fromUuid, toUuid, ".dat");
-        renamePlayerFile(new File(worldRoot, dirs[1]), fromUuid, toUuid, ".json");
-        renamePlayerFile(new File(worldRoot, dirs[2]), fromUuid, toUuid, ".json");
+        boolean ok = true;
+        // 不用 && 短路：一个文件失败时仍尝试其余文件，最后统一报告失败
+        ok &= renamePlayerFile(dataDir, fromUuid, toUuid, ".dat");
+        ok &= renamePlayerFile(new File(worldRoot, dirs[1]), fromUuid, toUuid, ".json");
+        ok &= renamePlayerFile(new File(worldRoot, dirs[2]), fromUuid, toUuid, ".json");
+        return ok;
     }
 
     /**
      * 将玩家文件 &lt;from&gt;.&lt;ext&gt; 重命名为 &lt;to&gt;.&lt;ext&gt;（目标已存在则先删除旧目标）。
      * 退出保存可能短暂占用目标文件，因此失败后重试；重试仍失败才告警。
      */
-    private void renamePlayerFile(File dir, UUID from, UUID to, String ext) {
-        if (!dir.isDirectory()) return;
+    private boolean renamePlayerFile(File dir, UUID from, UUID to, String ext) {
+        if (!dir.isDirectory()) return true;
         File src = new File(dir, from + ext);
-        if (!src.exists()) return;
+        if (!src.exists()) return true;
         File dst = new File(dir, to + ext);
         long deadline = System.currentTimeMillis() + MIGRATE_RETRY_WINDOW_MS;
         while (System.currentTimeMillis() < deadline) {
-            if (!src.exists()) return;
+            if (!src.exists()) return true;
             if (dst.exists() && !dst.delete()) {
                 sleepQuietly();
                 continue;
             }
-            if (src.renameTo(dst)) return;
+            if (src.renameTo(dst)) return true;
             sleepQuietly();
         }
         if (src.exists()) {
             plugin.getLogger().warning(I18n.get("log.migrate_failed", src.getAbsolutePath()));
+            return false;
         }
+        return true;
     }
 
     private static void sleepQuietly() {
