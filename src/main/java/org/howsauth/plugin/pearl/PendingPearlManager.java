@@ -228,7 +228,6 @@ public final class PendingPearlManager implements Listener {
                 loc.getX(), loc.getY(), loc.getZ(), TELEPORT_CREDIT_MATCH_RADIUS);
     }
 
-    @SuppressWarnings("UnstableApiUsage")
     private List<EnderPearl> copyFlyingPearls(Player player) {
         try {
             return List.copyOf(player.getEnderPearls());

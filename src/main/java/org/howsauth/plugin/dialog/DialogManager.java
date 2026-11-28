@@ -26,7 +26,6 @@ import java.util.List;
  * PreJoinAuthListener 不会注册，未登录玩家回退聊天栏提示（remind-method）。
  */
 // Dialog API 标记为 @ApiStatus.Experimental，实际已稳定可用（与 AsyncPlayerSpawnLocationEvent 同类情况）
-@SuppressWarnings("UnstableApiUsage")
 public final class DialogManager {
 
     private final HowSAuth plugin;

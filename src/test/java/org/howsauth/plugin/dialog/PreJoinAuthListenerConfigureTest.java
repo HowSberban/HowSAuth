@@ -55,8 +55,7 @@ import java.util.concurrent.TimeUnit;
  * </ul>
  */
 // AsyncPlayerConnectionConfigureEvent 等配置阶段连接 API 标注为 @ApiStatus.Internal：
-// 本测试必须构造该事件并实现 PlayerConfigurationConnection，无法回避这些类型，故整类抑制。
-@SuppressWarnings("UnstableApiUsage")
+// 本测试必须构造该事件并实现 PlayerConfigurationConnection，无法回避这些类型。
 @Timeout(value = 60, unit = TimeUnit.SECONDS)
 class PreJoinAuthListenerConfigureTest {
 

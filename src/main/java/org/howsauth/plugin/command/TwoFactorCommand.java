@@ -29,7 +29,7 @@ import static io.papermc.paper.command.brigadier.Commands.literal;
  * /2fa <验证码>           - 登录时的双因素验证
  */
 // Dialog API 标记为 @ApiStatus.Experimental，实际已稳定可用（与 DialogManager 同类情况）
-@SuppressWarnings({"SameReturnValue", "UnstableApiUsage"})
+@SuppressWarnings("SameReturnValue")
 public final class TwoFactorCommand {
 
     private final HowSAuth plugin;

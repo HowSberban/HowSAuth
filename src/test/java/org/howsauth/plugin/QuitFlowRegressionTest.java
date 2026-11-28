@@ -127,7 +127,6 @@ class QuitFlowRegressionTest {
     /** 抛出一个带原版消息的退出事件，返回事件供断言最终消息 */
     // PlayerQuitEvent 的构造器全部标记为 @ApiStatus.Internal（测试需自行构造事件），
     // 3 参 Component 版是唯一未被标记待删除的，另两个 2 参版本已 @Deprecated(forRemoval = true)
-    @SuppressWarnings("UnstableApiUsage")
     private PlayerQuitEvent fireQuit(TestPlayerMock player) {
         PlayerQuitEvent event = new PlayerQuitEvent(player,
                 Component.text(player.getName() + " left the game"), PlayerQuitEvent.QuitReason.DISCONNECTED);

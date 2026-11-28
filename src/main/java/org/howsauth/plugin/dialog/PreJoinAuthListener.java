@@ -33,7 +33,6 @@ import java.util.concurrent.TimeUnit;
  * 本类只负责配置阶段状态机；窗口展示与确认回调在 {@link PreJoinDialogFlow}，
  * 会话对象在 {@link PreJoinSession}，客户端能力/语言解析在 {@link PreJoinClientSupport}。
  */
-@SuppressWarnings("UnstableApiUsage")
 public final class PreJoinAuthListener implements Listener {
 
     /** 配置阶段认证结果（玩家进入世界时消费） */

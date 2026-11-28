@@ -24,7 +24,6 @@ import org.howsauth.plugin.auth.TwoFactorAuth;
  * 具体逻辑已按阶段拆到 {@link PreLoginGuard}（连接准入）、{@link JoinAuthFlow}（进入世界后的认证）、
  * {@link SpawnLocationHandler}（出生位置）与 {@link QuitHandler}（退出两阶段）；本类只保留事件注册与委托。
  */
-@SuppressWarnings("UnstableApiUsage")
 public final class PlayerListener implements Listener {
 
     private final PreLoginGuard preLoginGuard;

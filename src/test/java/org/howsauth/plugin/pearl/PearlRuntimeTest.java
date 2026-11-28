@@ -41,10 +41,8 @@ import java.util.UUID;
  * 依赖 harness 补齐的 Player#getEnderPearls、RegionScheduler、isOwnedByCurrentRegion 与实体调度器。
  * <p>
  * {@code EntityAddToWorldEvent}、{@code EntityRemoveFromWorldEvent}、{@code PlayerTeleportEvent}
- * 与 {@code PlayerQuitEvent} 的构造器标记为 {@code @ApiStatus.Internal}；测试必须自行构造事件，
- * 故在类级别抑制该不稳定 API 警告。
+ * 与 {@code PlayerQuitEvent} 的构造器标记为 {@code @ApiStatus.Internal}；测试必须自行构造事件。
  */
-@SuppressWarnings("UnstableApiUsage")
 class PearlRuntimeTest {
 
     private static final double TOLERANCE = 0.01;

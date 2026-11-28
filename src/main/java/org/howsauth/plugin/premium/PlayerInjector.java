@@ -95,7 +95,6 @@ public final class PlayerInjector {
      * @return null 表示允许继续；非 null 为应断开给客户端的理由（透传其他插件设置的踢出消息）
      */
     // AsyncPlayerPreLoginEvent 标记为 Experimental/removal，实际为登录流程必需的公开 API
-    @SuppressWarnings({"removal", "UnstableApiUsage"})
     public CompletableFuture<Component> fireAsyncPreLogin(String name, UUID uuid, String ip) {
         return CompletableFuture.supplyAsync(() -> {
             try {
