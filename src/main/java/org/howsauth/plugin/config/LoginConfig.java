@@ -7,7 +7,8 @@ import java.util.List;
 /**
  * 登录与注册窗口（{@code login.*} / {@code register.timeout}）配置。
  * <p>
- * 包含登录/注册超时、超时踢出、暴力破解防护、登录会话保持、未登录提醒与 Dialog 登录界面开关。
+ * 包含登录/注册超时、超时踢出、尝试次数限制（{@code login.limiter}）、登录会话保持、
+ * 未登录提醒（{@code login.prompt}）与 Dialog 登录界面开关。
  * 注册超时键位于 {@code register} 段但归本类，属既定决定（与登录窗口同源）。
  * 构造时完成全部解析与校验（模式非法回退、数值越界钳制并回写），此后只读。
  */
@@ -35,21 +36,21 @@ public final class LoginConfig {
         this.timeout = fixer.clampMin("login.timeout", config.getInt("login.timeout", 120), 0);
         this.registerTimeout = fixer.clampMin("register.timeout", config.getInt("register.timeout", 180), 0);
         this.kickOnTimeout = config.getBoolean("login.kick-on-timeout", true);
-        this.failProtectionEnabled = config.getBoolean("login.fail-protection.enabled", true);
-        this.failMaxAttempts = fixer.clampMin("login.fail-protection.max-attempts",
-                config.getInt("login.fail-protection.max-attempts", 3), 1);
-        this.failKickDuration = fixer.clampMin("login.fail-protection.kick-duration",
-                config.getInt("login.fail-protection.kick-duration", 60), 0);
-        this.failProtectionResetSeconds = fixer.clampMin("login.fail-protection.reset-seconds",
-                config.getInt("login.fail-protection.reset-seconds", 300), 1);
+        this.failProtectionEnabled = config.getBoolean("login.limiter.enabled", true);
+        this.failMaxAttempts = fixer.clampMin("login.limiter.max-attempts",
+                config.getInt("login.limiter.max-attempts", 3), 1);
+        this.failKickDuration = fixer.clampMin("login.limiter.kick-duration",
+                config.getInt("login.limiter.kick-duration", 60), 0);
+        this.failProtectionResetSeconds = fixer.clampMin("login.limiter.reset-seconds",
+                config.getInt("login.limiter.reset-seconds", 300), 1);
         this.sessionEnabled = config.getBoolean("login.session.enabled", true);
         this.sessionExpireMinutes = fixer.clampMin("login.session.expire-minutes",
                 config.getInt("login.session.expire-minutes", 120), 1);
-        this.remindInterval = fixer.clampMin("login.remind-interval", config.getInt("login.remind-interval", 5), 0);
+        this.remindInterval = fixer.clampMin("login.prompt.interval", config.getInt("login.prompt.interval", 5), 0);
         this.dialogEnabled = config.getBoolean("login.dialog.enabled", true);
         this.dialogAllowRiskyVersions = config.getBoolean("login.dialog.allow-risky-versions", false);
         // 提示方式校验：仅支持 chat/title/actionbar/bossbar，非法值回退为 chat（大小写不敏感）
-        this.remindMethod = fixer.enumOrDefault("login.remind-method", config.getString("login.remind-method", "chat"),
+        this.remindMethod = fixer.enumOrDefault("login.prompt.method", config.getString("login.prompt.method", "chat"),
                 REMIND_METHODS, "chat", "log.config_mode_invalid", true);
         this.ipChangeNotifyEnabled = config.getBoolean("login.ip-change-notify", false);
     }

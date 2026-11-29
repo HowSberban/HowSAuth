@@ -50,7 +50,7 @@ public final class PremiumConfig {
         // HTTP 出站代理列表（host:port）：借道代理访问真正的 Mojang 官方验证服务器。
         // 非法项仅告警、不删除配置——节点可能出错或临时不可用，保留便于排查
         List<Proxy> proxies = new ArrayList<>();
-        for (String raw : config.getStringList("premium.http-proxies")) {
+        for (String raw : config.getStringList("premium.network.proxies")) {
             String entry = raw == null ? "" : raw.trim();
             // 跳过默认配置自带的占位示例，未修改配置时不会误当真实代理探测
             if (entry.isEmpty() || entry.equals(EXAMPLE_PROXY)) continue;
@@ -66,7 +66,7 @@ public final class PremiumConfig {
         // 会话验证镜像服务器列表（完整 URL）：实现 hasJoined 接口的替代服务器，作为代理的备选。
         // 非法项仅告警、不删除配置——节点可能出错或临时不可用，保留便于排查
         List<String> mirrors = new ArrayList<>();
-        for (String raw : config.getStringList("premium.session-server-mirrors")) {
+        for (String raw : config.getStringList("premium.network.mirrors")) {
             String url = raw == null ? "" : raw.trim();
             // 跳过默认配置自带的占位示例，未修改配置时不会误当真实镜像探测
             if (url.isEmpty() || url.equals(EXAMPLE_MIRROR)) continue;
@@ -83,21 +83,21 @@ public final class PremiumConfig {
         candidates.addAll(mirrors);
         this.sessionServerCandidates = List.copyOf(candidates);
 
-        this.timeoutSeconds = fixer.clampMin("premium.timeout-seconds",
-                config.getInt("premium.timeout-seconds", 5), 1);
+        this.timeoutSeconds = fixer.clampMin("premium.network.timeout-seconds",
+                config.getInt("premium.network.timeout-seconds", 5), 1);
         // 验证总时限：默认 30 秒，不超过客户端"通讯加密中"等待上限（30 秒），避免服务端验证超时后客户端已主动断开
-        this.verifyDeadlineMs = fixer.clampMin("premium.verify-deadline-ms",
-                config.getInt("premium.verify-deadline-ms", 30000), 1000);
-        this.crackerCacheSeconds = fixer.clampMin("premium.cracker-cache-seconds",
-                config.getInt("premium.cracker-cache-seconds", 120), 0);
-        this.handshakeTimeoutMs = fixer.clampMin("premium.handshake-timeout-ms",
-                config.getInt("premium.handshake-timeout-ms", 30000), 0);
-        this.maxRetries = fixer.clampMin("premium.max-retries", config.getInt("premium.max-retries", 2), 0);
-        this.retryIntervalMs = fixer.clampMin("premium.retry-interval-ms",
-                config.getInt("premium.retry-interval-ms", 500), 0);
-        this.httpPoolSize = fixer.clampRange("premium.http-pool-size",
-                config.getInt("premium.http-pool-size", 2), 2, 64);
-        this.cacheCap = fixer.clampMin("premium.cache-cap", config.getInt("premium.cache-cap", 1000), 0);
+        this.verifyDeadlineMs = fixer.clampMin("premium.network.verify-deadline-ms",
+                config.getInt("premium.network.verify-deadline-ms", 30000), 1000);
+        this.crackerCacheSeconds = fixer.clampMin("premium.cache.offline-seconds",
+                config.getInt("premium.cache.offline-seconds", 120), 0);
+        this.handshakeTimeoutMs = fixer.clampMin("premium.cache.handshake-timeout-ms",
+                config.getInt("premium.cache.handshake-timeout-ms", 30000), 0);
+        this.maxRetries = fixer.clampMin("premium.network.max-retries", config.getInt("premium.network.max-retries", 2), 0);
+        this.retryIntervalMs = fixer.clampMin("premium.network.retry-interval-ms",
+                config.getInt("premium.network.retry-interval-ms", 500), 0);
+        this.httpPoolSize = fixer.clampRange("premium.network.pool-size",
+                config.getInt("premium.network.pool-size", 2), 2, 64);
+        this.cacheCap = fixer.clampMin("premium.cache.cap", config.getInt("premium.cache.cap", 1000), 0);
         this.upgradeEnabled = config.getBoolean("premium.upgrade", true);
         this.downgradeEnabled = config.getBoolean("premium.downgrade", true);
         this.passwordFallbackEnabled = config.getBoolean("premium.fallback.enabled", false);

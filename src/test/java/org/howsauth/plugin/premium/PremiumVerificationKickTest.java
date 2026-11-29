@@ -166,10 +166,10 @@ class PremiumVerificationKickTest {
             urls.add(m.baseUrl());
         }
         env.writeConfig(yaml -> {
-            yaml.set("premium.timeout-seconds", 3);
-            yaml.set("premium.verify-deadline-ms", 30000);
-            yaml.set("premium.max-retries", 0);
-            yaml.set("premium.retry-interval-ms", 10);
+            yaml.set("premium.network.timeout-seconds", 3);
+            yaml.set("premium.network.verify-deadline-ms", 30000);
+            yaml.set("premium.network.max-retries", 0);
+            yaml.set("premium.network.retry-interval-ms", 10);
             if (overlay != null) {
                 overlay.accept(yaml);
             }
@@ -238,7 +238,7 @@ class PremiumVerificationKickTest {
         // 无密码的正版账号只有在 reject-no-auth-account 关闭时才允许回退
         useMirrorsWith(yaml -> {
             yaml.set("premium.fallback.enabled", true);
-            yaml.set("protection.reject-no-auth-account", false);
+            yaml.set("gate.reject-no-credentials", false);
         }, mirror);
 
         // 造一个数据库正版账号：名字索引与假客户端 UUID 必须一致，回退分支才能命中

@@ -19,7 +19,7 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 /**
- * 失败计数过期重置（login.fail-protection.reset-seconds）：
+ * 失败计数过期重置（login.limiter.reset-seconds）：
  * 距上次失败超过该时长后计数清零，避免长期不清误伤正常玩家（如偶尔打错密码的玩家被累计踢出）。
  * <p>
  * 单独成类的原因：该行为需要很短的过期窗口与真实时间推进（AuthManager 的失败计数走系统时钟），

@@ -119,7 +119,7 @@ public final class LogoutLocation {
     public void preloadChunk(UUID uuid) {
         try {
             // 坐标保护 / 旁观强制开启时 setSpectator 不做悬空判定；
-            // advanced.dangling-check 关闭（默认）时判定整段被跳过：三种情况都无需预载
+            // gate.dangling-check 关闭（默认）时判定整段被跳过：三种情况都无需预载
             if (configManager.protectionMisc().gamemodeEnabled() || configManager.protectionPosition().enabled()
                     || !configManager.settings().danglingCheck()) return;
             Location logoutLoc = get(uuid);
@@ -144,7 +144,7 @@ public final class LogoutLocation {
      * 当 gamemode.enabled=false 时，若坐标保护未开启且退出位置悬空，仍强制切换为旁观模式：
      * 退出位置悬空时玩家会在该处坠落暴露位置。
      * <p>
-     * 悬空判定受 advanced.dangling-check 控制：false（默认）时不执行判定，整段处理跳过、本方法直接返回，
+     * 悬空判定受 gate.dangling-check 控制：false（默认）时不执行判定，整段处理跳过、本方法直接返回，
      * 玩家保持原游戏模式；true 时才走 {@link #isBlockSolidBelow} 判定。
      * 悬空判定只读**本服务器已加载**的区块：未加载按"悬空"保守处理，绝不触发加载或等待，
      * 因此不会在 Folia 下为读取外部区域方块而阻塞玩家区域线程。

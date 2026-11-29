@@ -44,7 +44,7 @@ public final class PlayerInjector {
     private final HowSAuth plugin;
     // 专用线程池：fireAsyncPreLogin 内部同步 callEvent() 调用所有监听器（可能较慢阻塞），
     // 用专用受控线程池避免占用公共 ForkJoinPool 拖累其它插件的异步任务。
-    // 池大小沿用 premium.http-pool-size 配置（正版验证异步任务池）
+    // 池大小沿用 premium.network.pool-size 配置（正版验证异步任务池）
     private final ExecutorService preLoginExecutor;
 
     public PlayerInjector(HowSAuth plugin) {

@@ -17,7 +17,7 @@ import java.util.regex.Pattern;
 
 /**
  * 国际化系统：根据客户端语言（Player.locale）匹配对应消息文件。
- * 找不到对应语言时回退到默认语言（由配置项 settings.default-language 指定）。
+ * 找不到对应语言时回退到默认语言（由配置项 messages.language.default 指定）。
  */
 public final class I18n {
 

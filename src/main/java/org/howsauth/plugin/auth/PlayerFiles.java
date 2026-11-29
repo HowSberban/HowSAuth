@@ -80,7 +80,7 @@ public final class PlayerFiles {
     /**
      * 异步删除玩家原版数据（player.dat、advancements、stats），复用 unregister 的重试删除逻辑。
      * 账号合并作废场景使用：离线号记录删除后，遗留文件会被同名新注册玩家继承，必须一并清理。
-     * 遵循 settings.real-unreg 配置；可在网络线程调用（内部异步调度，不阻塞调用线程）。
+     * 遵循 account.real-delete 配置；可在网络线程调用（内部异步调度，不阻塞调用线程）。
      */
     public void deleteAsync(UUID uuid) {
         if (!configManager.settings().realUnreg()) return;

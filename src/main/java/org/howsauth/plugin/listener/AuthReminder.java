@@ -58,7 +58,7 @@ public final class AuthReminder {
     /**
      * 周期性重发登录/注册提示，防止玩家没看到。
      * 任务自管理：玩家登录/注册成功或下线后自动取消。
-     * 提示方式由 login.remind-method 配置：chat / title / actionbar / bossbar。
+     * 提示方式由 login.prompt.method 配置：chat / title / actionbar / bossbar。
      * @param needsLogin true = 发送登录提示，false = 发送注册提示
      */
     public void schedule(Player player, boolean needsLogin) {

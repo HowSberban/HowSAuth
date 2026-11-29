@@ -38,7 +38,7 @@ public final class MojangClient {
     private final MojangEndpointPool endpointPool;
     // 独立线程池：hasJoined 内部含 sleep + 重试等待，最长可阻塞较久，
     // 用专用线程池避免占用公共 ForkJoinPool 拖累其它插件的异步任务。
-    // 池大小由配置 premium.http-pool-size 控制（阻塞式任务，高并发正版验证时可按负载调大）
+    // 池大小由配置 premium.network.pool-size 控制（阻塞式任务，高并发正版验证时可按负载调大）
     private final ExecutorService httpExecutor;
 
     public MojangClient(HowSAuth plugin) {

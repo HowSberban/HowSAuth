@@ -3,7 +3,7 @@ package org.howsauth.plugin.config;
 import org.bukkit.configuration.file.FileConfiguration;
 
 /**
- * 双因素认证（{@code login.2fa.*}）配置。
+ * 双因素认证（{@code login.two-factor.*}）配置。
  * <p>
  * 包含全局开关、绑定临时密钥有效期、验证会话保持、扫码网页入口与 otpauth issuer。
  * 构造时完成全部解析与钳制（越界值钳制并回写），此后只读。
@@ -22,15 +22,15 @@ public final class TwoFactorConfig {
     private final String serverName;
 
     TwoFactorConfig(FileConfiguration config, ConfigFixer fixer) {
-        this.enabled = config.getBoolean("login.2fa.enabled", true);
-        this.tempSecretExpireSeconds = fixer.clampMin("login.2fa.expire-seconds",
-                config.getInt("login.2fa.expire-seconds", 300), 0);
-        this.sessionEnabled = config.getBoolean("login.2fa.session.enabled", false);
-        this.sessionExpireMinutes = fixer.clampMin("login.2fa.session.expire-minutes",
-                config.getInt("login.2fa.session.expire-minutes", 5), 1);
-        this.qrEnabled = config.getBoolean("login.2fa.qr", true);
-        this.qrUrl = config.getString("login.2fa.qr-url", DEFAULT_QR_URL);
-        this.serverName = config.getString("login.2fa.server-name", "");
+        this.enabled = config.getBoolean("login.two-factor.enabled", true);
+        this.tempSecretExpireSeconds = fixer.clampMin("login.two-factor.expire-seconds",
+                config.getInt("login.two-factor.expire-seconds", 300), 0);
+        this.sessionEnabled = config.getBoolean("login.two-factor.session.enabled", false);
+        this.sessionExpireMinutes = fixer.clampMin("login.two-factor.session.expire-minutes",
+                config.getInt("login.two-factor.session.expire-minutes", 5), 1);
+        this.qrEnabled = config.getBoolean("login.two-factor.qr", true);
+        this.qrUrl = config.getString("login.two-factor.qr-url", DEFAULT_QR_URL);
+        this.serverName = config.getString("login.two-factor.server-name", "");
     }
 
     /** 双因素认证总开关（关闭后已绑定玩家跳过验证，密钥保留） */
@@ -44,7 +44,7 @@ public final class TwoFactorConfig {
     }
 
     /** 2FA 会话保持：验证码通过后同 IP 短时间内重连免验证码 */
-    // 注意与 LoginConfig.sessionEnabled() 同名但读的是 login.2fa.session.enabled，勿混用
+    // 注意与 LoginConfig.sessionEnabled() 同名但读的是 login.two-factor.session.enabled，勿混用
     // 调用方一律以 ! 守卫子句使用，反转命名反而与配置键语义相反
     @SuppressWarnings("BooleanMethodIsAlwaysInverted")
     public boolean sessionEnabled() {

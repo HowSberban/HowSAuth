@@ -23,7 +23,7 @@ import java.util.List;
  * Pre-join Dialog 登录窗口构建器（Paper 1.21.11+）：供 PreJoinAuthListener 在配置阶段弹出。
  * 窗口含"确认/取消"双按钮、不可 ESC 关闭，错误信息作为正文最后一行显示。
  * Dialog API 引用全部隔离在此包：服务端不支持（isSupported 为 false）时不实例化，
- * PreJoinAuthListener 不会注册，未登录玩家回退聊天栏提示（remind-method）。
+ * PreJoinAuthListener 不会注册，未登录玩家回退聊天栏提示（login.prompt.method）。
  */
 // Dialog API 标记为 @ApiStatus.Experimental，实际已稳定可用（与 AsyncPlayerSpawnLocationEvent 同类情况）
 public final class DialogManager {

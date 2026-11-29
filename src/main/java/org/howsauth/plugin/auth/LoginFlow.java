@@ -387,7 +387,7 @@ public final class LoginFlow {
         // 注意：不清除失败计数与踢出记录（FailProtection 持有的两个 Map）。
         // 玩家被踢出或退出会触发 PlayerQuitEvent → 本方法；若在此清除，
         // 攻击者可通过"失败1-2次→重连"重置连续失败计数、或借被踢重连绕过踢出期，
-        // 使 fail-protection 的连续失败阈值与踢出期保护失效。
+        // 使 login.limiter 的连续失败阈值与踢出期保护失效。
         // 两者均为跨连接的暴力破解防护，须保留至达到阈值/登录成功/到期，由 FailProtection 清理。
     }
 

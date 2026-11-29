@@ -61,8 +61,8 @@ public final class ConfigManager {
         this.settings = new SettingsConfig(config, fixer);
 
         // 默认语言（控制台日志和客户端语言无匹配文件时使用）：不归 SettingsConfig，此处内联处理
-        String defaultLanguage = config.getString("settings.default-language", "zh_CN");
-        boolean clientLanguageDetection = config.getBoolean("settings.i18n", true);
+        String defaultLanguage = config.getString("messages.language.default", "zh_CN");
+        boolean clientLanguageDetection = config.getBoolean("messages.language.auto-detect", true);
         I18n.setDefaultLocale(defaultLanguage);
         I18n.setClientLanguageDetection(clientLanguageDetection);
 

@@ -119,10 +119,10 @@ class MojangClientHasJoinedTest {
             urls.add(m.baseUrl());
         }
         env.writeConfig(yaml -> {
-            yaml.set("premium.timeout-seconds", 2);
-            yaml.set("premium.verify-deadline-ms", 30000);
-            yaml.set("premium.max-retries", 1);
-            yaml.set("premium.retry-interval-ms", 10);
+            yaml.set("premium.network.timeout-seconds", 2);
+            yaml.set("premium.network.verify-deadline-ms", 30000);
+            yaml.set("premium.network.max-retries", 1);
+            yaml.set("premium.network.retry-interval-ms", 10);
         });
         // 注入候选列表：绕开"官方端点恒在首位"，使本地端点成为确定性的第一个候选
         MockBukkitHarness.inject(org.howsauth.plugin.config.PremiumConfig.class,
@@ -299,10 +299,10 @@ class MojangClientHasJoinedTest {
     @Test
     void noConfiguredMirrorStillDegradesSafely() {
         env.writeConfig(yaml -> {
-            yaml.set("premium.session-server-mirrors", List.of());
-            yaml.set("premium.timeout-seconds", 1);
-            yaml.set("premium.verify-deadline-ms", 3000);
-            yaml.set("premium.max-retries", 0);
+            yaml.set("premium.network.mirrors", List.of());
+            yaml.set("premium.network.timeout-seconds", 1);
+            yaml.set("premium.network.verify-deadline-ms", 3000);
+            yaml.set("premium.network.max-retries", 0);
         });
 
         MojangClient client = new MojangClient(env.plugin());

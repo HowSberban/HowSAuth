@@ -21,8 +21,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 退出位置区块加载与悬空判定回归：
  * 1. 区块未加载时悬空判定不得等待加载，按"悬空"保守处理 → 强制旁观；
  * 2. preloadLogoutChunk 为异步 fire-and-forget 预载，在需要判定的配置下确实把区块标记为已加载（非空操作）；
- * 3. 以下三种情况判定被跳过，预载随之跳过：坐标保护开启、旁观强制开启、advanced.dangling-check 关闭（默认）；
- * 4. advanced.dangling-check 关闭时 setSpectator 整段跳过（不切旁观、不改游戏模式、不读区块）；
+ * 3. 以下三种情况判定被跳过，预载随之跳过：坐标保护开启、旁观强制开启、gate.dangling-check 关闭（默认）；
+ * 4. gate.dangling-check 关闭时 setSpectator 整段跳过（不切旁观、不改游戏模式、不读区块）；
  *    开启时恢复原判定：区块未加载按悬空处理 → 切旁观。
  */
 class SpectatorChunkProtectionTest {
@@ -93,7 +93,7 @@ class SpectatorChunkProtectionTest {
         assertFalse(world.isChunkLoaded(cx, cz), "position protection must skip preloading");
     }
 
-    /** advanced.dangling-check 关闭（默认）：整段判定跳过，不切旁观、不读取区块、不注册待恢复标记 */
+    /** gate.dangling-check 关闭（默认）：整段判定跳过，不切旁观、不读取区块、不注册待恢复标记 */
     @Test
     void danglingCheckDisabledSkipsSpectatorHandlingEntirely() {
         TestPlayerMock player = newPlayer("skipuser");
@@ -113,7 +113,7 @@ class SpectatorChunkProtectionTest {
         assertFalse(world.isChunkLoaded(cx, cz), "a disabled dangling check must not load the chunk");
     }
 
-    /** advanced.dangling-check 开启：恢复判定逻辑，区块未加载按悬空处理 → 切旁观 */
+    /** gate.dangling-check 开启：恢复判定逻辑，区块未加载按悬空处理 → 切旁观 */
     @Test
     void enablingDanglingCheckRestoresTheDecision() {
         TestPlayerMock player = newPlayer("checkuser");
@@ -131,7 +131,7 @@ class SpectatorChunkProtectionTest {
                 "the dangling decision must not load the chunk (no waiting)");
     }
 
-    /** advanced.dangling-check 关闭时预载无意义：判定不执行，不得触发区块加载 */
+    /** gate.dangling-check 关闭时预载无意义：判定不执行，不得触发区块加载 */
     @Test
     void preloadIsSkippedWhenDanglingCheckDisabled() {
         TestPlayerMock player = newPlayer("nopreloaduser");
@@ -150,13 +150,13 @@ class SpectatorChunkProtectionTest {
         return new TestPlayerMock(env.server(), name);
     }
 
-    /** 开启 advanced.dangling-check（恢复判定逻辑）：断言必须在建号与写库之前完成 */
+    /** 开启 gate.dangling-check（恢复判定逻辑）：断言必须在建号与写库之前完成 */
     private void enableDanglingCheck() {
         MockBukkitHarness.inject(SettingsConfig.class, "danglingCheck", env.config().settings(), true);
     }
 
     /**
-     * 开启 {@code protection.pos.enabled}：该键已迁入 ProtectionPosition 配置对象，
+     * 开启 {@code gate.position.enabled}：该键已迁入 ProtectionPosition 配置对象，
      * 故注入目标是 ConfigManager 持有的子对象，而不是 ConfigManager 自身字段。
      */
     private void enablePositionProtection() {

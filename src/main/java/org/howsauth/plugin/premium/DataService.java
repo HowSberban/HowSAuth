@@ -166,7 +166,7 @@ public final class DataService {
         }
 
         /**
-         * 强制容量不超过 premium.cache-cap。
+         * 强制容量不超过 premium.cache.cap。
          * 攻击者可用不同 name+IP 组合高频触发标记并持续刷新，使过期清理永不到达，
          * 导致 Map 无限增长。故超限时先清理已过期项，仍超限则按到期时间升序逐出多余项。
          */
