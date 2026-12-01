@@ -47,7 +47,7 @@ public final class LoginConfig {
         this.sessionExpireMinutes = fixer.clampMin("login.session.expire-minutes",
                 config.getInt("login.session.expire-minutes", 120), 1);
         this.remindInterval = fixer.clampMin("login.prompt.interval", config.getInt("login.prompt.interval", 5), 0);
-        this.dialogEnabled = config.getBoolean("login.dialog.enabled", true);
+        this.dialogEnabled = config.getBoolean("login.dialog.enabled", false);
         this.dialogAllowRiskyVersions = config.getBoolean("login.dialog.allow-risky-versions", false);
         // 提示方式校验：仅支持 chat/title/actionbar/bossbar，非法值回退为 chat（大小写不敏感）
         this.remindMethod = fixer.enumOrDefault("login.prompt.method", config.getString("login.prompt.method", "chat"),

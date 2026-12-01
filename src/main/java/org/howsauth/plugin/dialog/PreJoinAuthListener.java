@@ -271,6 +271,16 @@ public final class PreJoinAuthListener implements Listener {
     }
 
     /**
+     * 放行进入世界：连接若已断开，onJoin 不会执行，这里立即释放名字认领，
+     * 避免同名重连在 TTL 内被"已在连接中"拒绝。
+     */
+    private void passToWorld(PlayerConfigurationConnection conn, String name) {
+        if (!conn.isConnected()) {
+            nameClaims.release(name, conn);
+        }
+    }
+
+    /**
      * 分段等待配置阶段结果：每 {@link #WAIT_POLL_MILLIS} 毫秒检查一次连接是否仍在。
      * 客户端断开立即返回，避免等待线程与名字认领被空占到认证超时。
      * @return true 闭锁已释放（认证完成/失败/回退）；false 连接已断开或等待超时
@@ -319,6 +329,7 @@ public final class PreJoinAuthListener implements Listener {
             if (!plugin.config().login().dialogEnabled()
                     || PreJoinClientSupport.dialogsUnsupported(uuid)) {
                 // 无 Dialog：放行进入世界，由 JoinAuthFlow 以登录前限制 + 命令完成选择
+                passToWorld(conn, name);
                 return;
             }
             handleUpgradeConflict(conn, uuid, conflict.premiumUuid(), name);
@@ -342,6 +353,7 @@ public final class PreJoinAuthListener implements Listener {
                 return;
             }
             // 放行：跳过验证窗口（无凭据永远验不过），由 onJoin 的 beginAuthFlow 挂起至超时踢出
+            passToWorld(conn, name);
             return;
         }
         if (!plugin.config().login().dialogEnabled()) {
@@ -349,6 +361,7 @@ public final class PreJoinAuthListener implements Listener {
                 Debug.log("dialog", "pre-join %s: dialog disabled, fallback to chat",
                         Debug.shortId(uuid));
             }
+            passToWorld(conn, name);
             return;
         }
         // 已登录（reconfigure 场景）直接放行
@@ -357,6 +370,7 @@ public final class PreJoinAuthListener implements Listener {
                 Debug.log("dialog", "pre-join %s: already logged in, pass",
                         Debug.shortId(uuid));
             }
+            passToWorld(conn, name);
             return;
         }
         // 客户端不支持配置阶段 Dialog（<1.21.6 收到 Show Dialog 包会断连，回退聊天栏提示）
@@ -365,6 +379,7 @@ public final class PreJoinAuthListener implements Listener {
                 Debug.log("dialog", "pre-join %s: dialogs unsupported, fallback to chat",
                         Debug.shortId(uuid));
             }
+            passToWorld(conn, name);
             return;
         }
         // 登录入口判断与命令路径共用：正版/会话/2FA/无密码账户只在这里判定一次
@@ -378,6 +393,7 @@ public final class PreJoinAuthListener implements Listener {
                     Debug.log("dialog", "pre-join %s: auto login (premium/session), pass",
                             Debug.shortId(uuid));
                 }
+                passToWorld(conn, name);
                 return;
             }
             // 无密码账户：仅 2FA 会话命中时免验证码直接登录
@@ -387,6 +403,7 @@ public final class PreJoinAuthListener implements Listener {
                             Debug.shortId(uuid));
                 }
                 outcomes.put(uuid, AuthOutcome.LOGIN);
+                passToWorld(conn, name);
                 return;
             }
         }

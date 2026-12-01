@@ -208,6 +208,14 @@ class PreJoinAuthListenerConfigureTest {
         env.writeConfig(yaml -> yaml.set("login.dialog.enabled", false));
     }
 
+    /**
+     * 显式开启 Dialog：用例不依赖出厂默认值。
+     * 配置写回会重建领域快照，故在断言与建连接之前调用。
+     */
+    private void enableDialogs() {
+        env.writeConfig(yaml -> yaml.set("login.dialog.enabled", true));
+    }
+
     /** 反射写入私有 outcomes 映射：该字段无公开写入入口，只能在测试侧注入既有状态 */
     @SuppressWarnings("unchecked")
     private void seedOutcome(UUID uuid, AuthOutcome outcome) {
@@ -375,6 +383,7 @@ class PreJoinAuthListenerConfigureTest {
     /** 等待期间客户端断开：名字认领立即释放，同名重连不会被拒 */
     @Test
     void aClientThatLeavesDuringTheConflictDialogReleasesItsClaim() {
+        enableDialogs();
         UUID premiumUuid = UUID.randomUUID();
         recordUpgradeConflict(OfflineUuids.of("Leaver"), premiumUuid, "Leaver");
 
@@ -389,6 +398,27 @@ class PreJoinAuthListenerConfigureTest {
 
         assertTrue(second.disconnects.isEmpty(),
                 "the name must be claimable immediately after the waiting client disconnected");
+    }
+
+    /**
+     * 未启用登录窗口时同样要释放：该分支不停在弹窗上，
+     * 客户端离开后 onJoin 不会执行，认领只能在这里释放。
+     */
+    @Test
+    void aClientThatLeavesWithDialogsDisabledReleasesItsClaim() {
+        disableDialogs();
+        UUID premiumUuid = UUID.randomUUID();
+        recordUpgradeConflict(OfflineUuids.of("Leaver2"), premiumUuid, "Leaver2");
+
+        FakeConnection first = connection("Leaver2", premiumUuid);
+        first.clientDisconnect();
+        configure(first);
+
+        FakeConnection second = connection("Leaver2", UUID.randomUUID());
+        configure(second);
+
+        assertTrue(second.disconnects.isEmpty(),
+                "the name must be claimable after the client left before entering the world");
     }
 
     /**

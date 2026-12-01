@@ -25,8 +25,8 @@ public final class SettingsConfig {
         // 高级设置（config.yml 的 advanced 段：仅高级用户使用的开关）
         this.debug = config.getBoolean("advanced.debug", false);
         // 悬空判定：未登录挂起时判断退出位置脚下方块是否固体，悬空则切换旁观以获得坠落保护。
-        // false（默认）不执行判定，整段旁观处理直接跳过，玩家保持原游戏模式
-        this.danglingCheck = config.getBoolean("gate.dangling-check", false);
+        // true（默认）执行判定；false 时整段旁观处理直接跳过，玩家保持原游戏模式
+        this.danglingCheck = config.getBoolean("gate.dangling-check", true);
         this.purgeEnabled = config.getBoolean("account.purge.enabled", false);
         this.purgeDays = fixer.clampMin("account.purge.days", config.getInt("account.purge.days", 90), 1);
     }

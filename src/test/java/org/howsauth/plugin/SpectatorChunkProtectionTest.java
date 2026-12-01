@@ -21,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 退出位置区块加载与悬空判定回归：
  * 1. 区块未加载时悬空判定不得等待加载，按"悬空"保守处理 → 强制旁观；
  * 2. preloadLogoutChunk 为异步 fire-and-forget 预载，在需要判定的配置下确实把区块标记为已加载（非空操作）；
- * 3. 以下三种情况判定被跳过，预载随之跳过：坐标保护开启、旁观强制开启、gate.dangling-check 关闭（默认）；
+ * 3. 以下三种情况判定被跳过，预载随之跳过：坐标保护开启、旁观强制开启、gate.dangling-check 关闭；
  * 4. gate.dangling-check 关闭时 setSpectator 整段跳过（不切旁观、不改游戏模式、不读区块）；
  *    开启时恢复原判定：区块未加载按悬空处理 → 切旁观。
  */
@@ -93,16 +93,17 @@ class SpectatorChunkProtectionTest {
         assertFalse(world.isChunkLoaded(cx, cz), "position protection must skip preloading");
     }
 
-    /** gate.dangling-check 关闭（默认）：整段判定跳过，不切旁观、不读取区块、不注册待恢复标记 */
+    /** gate.dangling-check 关闭：整段判定跳过，不切旁观、不读取区块、不注册待恢复标记 */
     @Test
     void danglingCheckDisabledSkipsSpectatorHandlingEntirely() {
+        disableDanglingCheck();
         TestPlayerMock player = newPlayer("skipuser");
         Location logout = registerAtUnloadedChunk(player, 700, 800);
         int cx = logout.getBlockX() >> 4;
         int cz = logout.getBlockZ() >> 4;
         org.bukkit.GameMode before = player.getGameMode();
 
-        assertFalse(env.config().settings().danglingCheck(), "dangling-check must default to false");
+        assertFalse(env.config().settings().danglingCheck(), "the test explicitly disabled the dangling check");
         assertFalse(world.isChunkLoaded(cx, cz), "the chosen chunk must start unloaded");
 
         env.locations().setSpectator(player);
@@ -134,6 +135,7 @@ class SpectatorChunkProtectionTest {
     /** gate.dangling-check 关闭时预载无意义：判定不执行，不得触发区块加载 */
     @Test
     void preloadIsSkippedWhenDanglingCheckDisabled() {
+        disableDanglingCheck();
         TestPlayerMock player = newPlayer("nopreloaduser");
         Location logout = registerAtUnloadedChunk(player, 900, 1000);
         int cx = logout.getBlockX() >> 4;
@@ -153,6 +155,11 @@ class SpectatorChunkProtectionTest {
     /** 开启 gate.dangling-check（恢复判定逻辑）：断言必须在建号与写库之前完成 */
     private void enableDanglingCheck() {
         MockBukkitHarness.inject(SettingsConfig.class, "danglingCheck", env.config().settings(), true);
+    }
+
+    /** 显式关闭 gate.dangling-check：不依赖出厂默认值，让关闭分支的用例自带前置条件 */
+    private void disableDanglingCheck() {
+        MockBukkitHarness.inject(SettingsConfig.class, "danglingCheck", env.config().settings(), false);
     }
 
     /**
