@@ -51,6 +51,8 @@ public final class AuthManager {
     private final TwoFactorAuth twoFactor;
     private final LogoutLocation locations;
     private final PlayerFiles playerFiles;
+    private final PlayerDataMigration dataMigration;
+    private final AccountModeSwitch accountModes;
     private final AccountLifecycle accounts;
     private final LoginFlow loginFlow;
     private final LoginEntryResolver loginEntry;
@@ -65,11 +67,13 @@ public final class AuthManager {
         this.twoFactor = new TwoFactorAuth(dataManager, configManager, failProtection, events);
         this.locations = new LogoutLocation(plugin, dataManager, configManager, sessions);
         this.playerFiles = new PlayerFiles(plugin, configManager, sessions);
+        this.dataMigration = new PlayerDataMigration(plugin, playerFiles, dataManager);
+        this.accountModes = new AccountModeSwitch(plugin, dataManager, configManager);
         this.accounts = new AccountLifecycle(plugin, dataManager, configManager, events, sessions,
-                failProtection, twoFactor, playerFiles, this::cleanupExpiredStates);
+                failProtection, twoFactor, playerFiles, accountModes, this::cleanupExpiredStates);
         this.loginFlow = new LoginFlow(plugin, dataManager, configManager, events, sessions,
                 failProtection, twoFactor, accounts);
-        this.loginEntry = new LoginEntryResolver(accounts, sessions, twoFactor);
+        this.loginEntry = new LoginEntryResolver(accounts, accountModes, sessions, twoFactor);
         // 周期清理过期的 2FA 临时密钥与登录/2FA 会话等状态（懒清理兜底，随插件关闭统一取消）
         Bukkit.getAsyncScheduler().runAtFixedRate(plugin, task -> {
             twoFactor.cleanupExpiredSecrets();
@@ -123,6 +127,21 @@ public final class AuthManager {
     }
 
     /**
+     * 原版玩家数据迁移的结算：跟踪迁移是否完成、进服前补做、失败时备份并记录通知。
+     * 搬文件本身在 {@link PlayerFiles}；账号升降级触发迁移时使用本服务而非直接调用 PlayerFiles。
+     */
+    public PlayerDataMigration dataMigration() {
+        return dataMigration;
+    }
+
+    /**
+     * 账号登录方式的状态与切换：升级/降级标记、覆盖冲突、正版回退标记。
+     */
+    public AccountModeSwitch accountModes() {
+        return accountModes;
+    }
+
+    /**
      * 登录/注册编排：密码校验、2FA 转接、登录收尾、密码增改删、管理员强制操作。
      */
     public LoginFlow loginFlow() {
@@ -170,7 +189,7 @@ public final class AuthManager {
         lines.add("  caches: loginSessions=" + sessions.loginSessionCount() + " twoFaSessions=" + twoFactor.sessionCount()
                 + " pending2fa=" + twoFactor.pendingCount() + " pending2faSecret=" + twoFactor.pendingSecretCount()
                 + " verifying=" + sessions.verifyingCount() + " used2faCounters=" + twoFactor.usedCounterCount()
-                + " premiumFallback=" + accounts.premiumFallbackCount() + " recentUnregister=" + sessions.recentUnregisterCount()
+                + " premiumFallback=" + accountModes.premiumFallbackCount() + " recentUnregister=" + sessions.recentUnregisterCount()
                 + " pendingDatDelete=" + sessions.pendingDatDeleteCount() + " failedAttempts=" + failProtection.failureCount());
         lines.add("  pending markers: invulnerable=" + sessions.invulnerablePendingCount()
                 + " spectator=" + sessions.spectatorPendingCount() + " loginTimeout=" + sessions.loginTimeoutStartedCount());

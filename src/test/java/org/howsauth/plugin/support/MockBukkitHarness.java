@@ -17,6 +17,8 @@ import org.howsauth.plugin.I18n;
 import org.howsauth.plugin.auth.AuthManager;
 import org.howsauth.plugin.auth.LoginFlow;
 import org.howsauth.plugin.auth.AccountLifecycle;
+import org.howsauth.plugin.auth.AccountModeSwitch;
+import org.howsauth.plugin.auth.PlayerFiles;
 import org.howsauth.plugin.auth.AuthManager.LoginResult;
 import org.howsauth.plugin.auth.FailProtection;
 import org.howsauth.plugin.auth.LogoutLocation;
@@ -127,6 +129,9 @@ public final class MockBukkitHarness implements AutoCloseable {
             // 与 onEnable 一致地注入 AuthManager：plugin.playerFiles()/accounts() 等委托访问器经它取用。
             // 不注入时这些访问器在测试中恒为 NPE，导致依赖它们的路径（如迁移时删除作废号的原版数据文件）无法覆盖
             inject(HowSAuth.class, "authManager", plugin, auth);
+            // 同理回填 PlayerDataManager：连接阶段准入检查（PreLoginGuard）经 plugin.playerData() 判断数据库是否可用，
+            // 不注入时 onPreLogin 路径在测试中恒为 NPE
+            inject(HowSAuth.class, "playerDataManager", plugin, data);
             // 自定义 WorldMock：补 getWorldFolder（注销删档路径依赖它定位世界目录，MockBukkit 默认未实现）
             server.addWorld(new TestWorldMock(new WorldCreator("world"), tempDir.resolve("world").toFile()));
             // 注入可控时钟：TOTP 周期由测试推进，起点与真实时间一致
@@ -215,6 +220,11 @@ public final class MockBukkitHarness implements AutoCloseable {
         return auth.accounts();
     }
 
+    /** 账号登录方式的状态与切换（升级/降级标记、覆盖冲突、正版回退标记） */
+    public AccountModeSwitch accountModes() {
+        return auth.accountModes();
+    }
+
     /** 登录/注册编排：AuthManager 拆分后登录流程由该服务持有 */
     public LoginFlow loginFlow() {
         return auth.loginFlow();
@@ -283,6 +293,14 @@ public final class MockBukkitHarness implements AutoCloseable {
     public void flushAndAwaitDbWrites() {
         data.flushDirty();
         data.awaitPendingWrites();
+    }
+
+    /**
+     * 调整原版数据迁移的重试窗口（生产值 5 秒）：失败分支的用例不必空等，
+     * 只影响重试次数，失败结论不变。
+     */
+    public void migrationRetryWindow(long millis) {
+        inject(PlayerFiles.class, "migrateRetryWindowMs", auth.playerFiles(), millis);
     }
 
     @Override

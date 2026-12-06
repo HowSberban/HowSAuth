@@ -18,6 +18,7 @@ import org.howsauth.plugin.OfflineUuids;
 import org.howsauth.plugin.auth.UpgradeConflictService;
 import org.howsauth.plugin.dialog.PreJoinAuthListener.AuthOutcome;
 import org.howsauth.plugin.support.MockBukkitHarness;
+import org.howsauth.plugin.support.VanillaFiles;
 import org.howsauth.plugin.support.MockBukkitHarness.TestPlayerMock;
 import org.jspecify.annotations.NullMarked;
 import org.jspecify.annotations.Nullable;
@@ -362,7 +363,7 @@ class PreJoinAuthListenerConfigureTest {
 
     /** 登记一次“升级目标正版 UUID 已有账号”的冲突 */
     private void recordUpgradeConflict(UUID offlineUuid, UUID premiumUuid, String name) {
-        env.accounts().upgradeConflicts().record(new UpgradeConflictService.Confirmation(
+        env.accountModes().upgradeConflicts().record(new UpgradeConflictService.Confirmation(
                 offlineUuid, premiumUuid, name, "203.0.113.77", "[]"));
     }
 
@@ -463,8 +464,39 @@ class PreJoinAuthListenerConfigureTest {
                 "the offline record must be consumed by the overwrite");
         assertNotNull(env.data().getPlayer(premiumUuid),
                 "the premium record must exist after the overwrite");
-        assertFalse(env.accounts().upgradeConflicts().has(premiumUuid, name),
+        assertFalse(env.accountModes().upgradeConflicts().has(premiumUuid, name),
                 "the conflict must be resolved once the choice is applied");
+    }
+
+    /**
+     * “覆盖”的原版文件被占用挡住：不再断连。账号记录已经迁移，此时断连并提示“重新连接”并无意义——
+     * 重连后同样搬不动。改为备份留在原 UUID 下的文件并登记通知后放行，玩家进入世界时收到提示。
+     */
+    @Test
+    void overwriteWhoseFilesAreStuckStillLetsThePlayerStayConnected() throws Exception {
+        String name = "StuckUpper";
+        UUID offlineUuid = OfflineUuids.of(name);
+        UUID premiumUuid = UUID.randomUUID();
+        assertNotNull(env.data().createPlayerIfIpAllowed(offlineUuid, "offline-hash", "203.0.113.79", 10),
+                "precondition: the offline account exists");
+        env.data().createPremiumPlayer(premiumUuid, name, "203.0.113.80", "[]");
+        recordUpgradeConflict(offlineUuid, premiumUuid, name);
+        // 缩短重试窗口：失败分支不必空等 5 秒
+        env.migrationRetryWindow(20L);
+        VanillaFiles files = new VanillaFiles(env);
+        files.writeOriginals(offlineUuid);
+        // 把目标 .dat 做成非空目录：删不掉也覆盖不了
+        files.blockTarget(premiumUuid);
+
+        FakeConnection conn = connection(name, premiumUuid);
+        PreJoinSession session = new PreJoinSession(conn);
+        session.upgradeChoice = UpgradeConflictService.Choice.OVERWRITE;
+
+        listener.completeUpgradeConflict(conn, premiumUuid, name, session, "zh_CN");
+
+        assertTrue(conn.disconnects.isEmpty(), "a stuck file migration must not disconnect the player any more");
+        assertNotNull(env.data().getPlayer(premiumUuid), "the premium record must exist after the overwrite");
+        assertNotNull(env.data().migrationNotice(premiumUuid), "the player must be told to contact an administrator");
     }
 
     /** “不覆盖”：删离线记录、保留正版号数据，同样直接放行，无需断线 */
@@ -487,7 +519,7 @@ class PreJoinAuthListenerConfigureTest {
         assertTrue(conn.disconnects.isEmpty(), "an applied keep must let the player stay connected");
         assertNull(env.data().getPlayer(offlineUuid), "keep must delete the offline record");
         assertNotNull(env.data().getPlayer(premiumUuid), "keep must retain the premium record");
-        assertFalse(env.accounts().upgradeConflicts().has(premiumUuid, name),
+        assertFalse(env.accountModes().upgradeConflicts().has(premiumUuid, name),
                 "the conflict must be resolved once the choice is applied");
     }
 
@@ -514,7 +546,7 @@ class PreJoinAuthListenerConfigureTest {
                 "the cancel disconnect reason must be a non-empty message");
         assertNotNull(env.data().getPlayer(offlineUuid), "cancel must keep the offline record");
         assertNotNull(env.data().getPlayer(premiumUuid), "cancel must keep the premium record");
-        assertFalse(env.accounts().upgradeConflicts().has(premiumUuid, name),
+        assertFalse(env.accountModes().upgradeConflicts().has(premiumUuid, name),
                 "the conflict must be cleared once cancelled");
     }
 

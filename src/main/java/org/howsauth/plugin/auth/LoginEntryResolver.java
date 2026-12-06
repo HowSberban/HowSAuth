@@ -12,11 +12,14 @@ import java.util.UUID;
 public final class LoginEntryResolver {
 
     private final AccountLifecycle accounts;
+    private final AccountModeSwitch modes;
     private final SessionStore sessions;
     private final TwoFactorAuth twoFactor;
 
-    LoginEntryResolver(AccountLifecycle accounts, SessionStore sessions, TwoFactorAuth twoFactor) {
+    LoginEntryResolver(AccountLifecycle accounts, AccountModeSwitch modes,
+                       SessionStore sessions, TwoFactorAuth twoFactor) {
         this.accounts = accounts;
+        this.modes = modes;
         this.sessions = sessions;
         this.twoFactor = twoFactor;
     }
@@ -24,7 +27,7 @@ public final class LoginEntryResolver {
     public LoginEntry resolve(UUID uuid, String ip) {
         boolean hasAccount = accounts.hasAccount(uuid);
         boolean premium = hasAccount && accounts.isPremium(uuid);
-        boolean premiumFallback = premium && accounts.isPremiumFallback(uuid);
+        boolean premiumFallback = premium && modes.isPremiumFallback(uuid);
         boolean passwordless = hasAccount && accounts.isPasswordless(uuid);
         boolean sessionHit = hasAccount && sessions.hasSession(uuid, ip);
         boolean twoFactorSessionHit = hasAccount && twoFactor.hasSession(uuid, ip);

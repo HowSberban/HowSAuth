@@ -235,7 +235,8 @@ public final class PreJoinAuthListener implements Listener {
             return;
         }
         if (choice == UpgradeConflictService.Choice.OVERWRITE) {
-            // 覆盖：文件迁移完成后再放行，玩家无需断线重连
+            // 覆盖：账号记录迁移成功即继续进服，玩家无需断线重连
+            // （文件迁移失败由结算处理——备份原数据并记录通知——不会走到下面的断连）
             if (plugin.loginFlow().resolveUpgradeConflictAwaitingData(premiumUuid, choice)) {
                 if (Debug.on()) {
                     Debug.log("dialog", "upgrade conflict for %s: overwrite applied, continuing into world",
@@ -302,137 +303,170 @@ public final class PreJoinAuthListener implements Listener {
     public void onConfigure(AsyncPlayerConnectionConfigureEvent event) {
         PlayerConfigurationConnection conn = event.getConnection();
         UUID uuid = conn.getProfile().getId();
-        // 名字认领必须最先执行：先到者持续占有连接，后来者直接拒绝（"您已登录此服务器"）。
-        // 离线模式同名解析为同一 UUID，而服务端的同名单会话检查要到创建 ServerPlayer
-        // （play 阶段）才生效，配置阶段的同名竞争只能在此拦截。也正因如此，认领失败时
-        // 必须立即返回、不得触碰任何共享状态——否则会清掉先到者正在进行的认证结果。
         String name = conn.getProfile().getName();
-        if (!nameClaims.claim(name, conn)) {
-            if (Debug.on()) {
-                Debug.log("dialog", "pre-join %s: name already claimed, disconnect", Debug.shortId(uuid));
-            }
-            conn.disconnect(I18n.msgForLocale("prelogin.already_online", PreJoinClientSupport.resolveLocale(conn)));
-            return;
-        }
-        // 清除上次连接可能残留的会话状态：认证结果与 2FA 待验证标记
-        // （pre-join 阶段断开无 PlayerQuitEvent → clearSession 不执行，残留的 pending2fa
-        //  会让下次连接的密码玩家凭旧会话状态直接 /2fa 跳过密码验证）
-        if (uuid != null) {
-            outcomes.remove(uuid);
-            twoFactor.clearPending(uuid);
-        }
-        // 升级到已存在正版 UUID：优先询问覆盖策略，不进入普通登录/注册窗口。
-        // profile UUID 可能是离线 UUID，故冲突同时按 UUID 与用户名匹配。
-        UpgradeConflictService.Confirmation conflict = accounts.upgradeConflicts().find(uuid, name);
-        if (conflict != null) {
-            if (uuid == null) return;
-            if (!plugin.config().login().dialogEnabled()
-                    || PreJoinClientSupport.dialogsUnsupported(uuid)) {
-                // 无 Dialog：放行进入世界，由 JoinAuthFlow 以登录前限制 + 命令完成选择
-                passToWorld(conn, name);
-                return;
-            }
-            handleUpgradeConflict(conn, uuid, conflict.premiumUuid(), name);
-            return;
-        }
+        // 认领名字必须最先执行：认领失败时不得触碰任何共享状态
+        if (!claimName(conn, uuid, name)) return;
+        clearStaleSessionState(uuid);
+        // 升级到已存在正版 UUID：优先询问覆盖策略，不进入普通登录/注册窗口
+        if (askUpgradeConflictOrPass(conn, uuid, name)) return;
+        // 无凭据账号在配置阶段先行处理（弹窗会一直卡到超时）
+        if (rejectNoUsableLoginMethod(conn, uuid, name)) return;
+        // 三类无需窗口的放行：窗口关闭 / 已登录（reconfigure）/ 客户端不支持配置阶段窗口
+        if (passWithoutDialog(conn, uuid, name)) return;
 
-        // 无凭据账号（无密码、未绑 2FA、非正版）：配置阶段先行处理。
-        // AsyncPlayerConnectionConfigureEvent 早于 onPreLogin 的 AsyncPlayerPreLoginEvent，
-        // 弹窗验证会卡死到超时（reject 开关在 dialog 场景轮不到），此处与连接层拦截口径一致：
-        if (uuid != null && accounts.hasAccount(uuid)
-                && accounts.hasNoUsableLoginMethod(uuid)) {
-            if (plugin.config().protectionMisc().rejectNoAuthAccount()) {
-                if (Debug.on()) {
-                    Debug.log("dialog", "pre-join %s: no usable login method, disconnect",
-                            Debug.shortId(uuid));
-                }
-                // 连接就此断开，不会进入游戏，立即释放名字认领
-                nameClaims.release(name, conn);
-                conn.disconnect(I18n.msgForLocale("prelogin.account_locked",
-                        PreJoinClientSupport.resolveLocale(conn)));
-                return;
-            }
-            // 放行：跳过验证窗口（无凭据永远验不过），由 onJoin 的 beginAuthFlow 挂起至超时踢出
-            passToWorld(conn, name);
-            return;
+        // 登录入口判断与命令路径共用：正版/会话/2FA/无密码账户只在这里判定一次
+        LoginEntryResolver.LoginEntry entry = plugin.auth().loginEntry()
+                .resolve(uuid, PreJoinClientSupport.clientIp(conn));
+        // 免密与 2FA 会话命中：不进窗口，交给 onJoin 收尾
+        if (passAutoLogin(conn, uuid, name, entry)) return;
+
+        String locale = PreJoinClientSupport.resolveLocale(conn);
+        PreJoinSession session = awaitAuthentication(conn, uuid, locale, entry);
+        finishDialog(conn, uuid, name, session, locale);
+    }
+
+    /**
+     * 认领玩家名：先到者持续占有连接，后来者直接拒绝（"您已登录此服务器"）。
+     * <p>
+     * 离线模式同名解析为同一 UUID，而服务端的同名单会话检查要到创建 ServerPlayer（play 阶段）才生效，
+     * 配置阶段的同名竞争只能在此拦截。也正因如此，认领失败时必须立即返回、不得触碰任何共享状态——
+     * 否则会清掉先到者正在进行的认证结果。
+     * @return true 认领成功可继续；false 已被占用（连接已断开）
+     */
+    private boolean claimName(PlayerConfigurationConnection conn, UUID uuid, String name) {
+        if (nameClaims.claim(name, conn)) return true;
+        if (Debug.on()) {
+            Debug.log("dialog", "pre-join %s: name already claimed, disconnect", Debug.shortId(uuid));
         }
+        conn.disconnect(I18n.msgForLocale("prelogin.already_online", PreJoinClientSupport.resolveLocale(conn)));
+        return false;
+    }
+
+    /**
+     * 清除上次连接可能残留的会话状态：认证结果与 2FA 待验证标记
+     * （pre-join 阶段断开无 PlayerQuitEvent → clearSession 不执行，残留的 pending2fa
+     *  会让下次连接的密码玩家凭旧会话状态直接 /2fa 跳过密码验证）。
+     */
+    private void clearStaleSessionState(UUID uuid) {
+        if (uuid == null) return;
+        outcomes.remove(uuid);
+        twoFactor.clearPending(uuid);
+    }
+
+    /**
+     * 升级到已存在正版 UUID：优先询问覆盖策略，不进入普通登录/注册窗口；
+     * 无窗口（未启用或客户端不支持）时放行进世界，由 JoinAuthFlow 以登录前限制 + 命令完成选择。
+     * <p>
+     * profile UUID 可能是离线 UUID，故冲突同时按 UUID 与用户名匹配。
+     * @return true 已处理（弹窗或放行），调用方应直接返回
+     */
+    private boolean askUpgradeConflictOrPass(PlayerConfigurationConnection conn, UUID uuid, String name) {
+        UpgradeConflictService.Confirmation conflict = plugin.accountModes().upgradeConflicts().find(uuid, name);
+        if (conflict == null) return false;
+        if (uuid == null) return true;
+        if (!plugin.config().login().dialogEnabled()
+                || PreJoinClientSupport.dialogsUnsupported(uuid)) {
+            passToWorld(conn, name);
+            return true;
+        }
+        handleUpgradeConflict(conn, uuid, conflict.premiumUuid(), name);
+        return true;
+    }
+
+    /**
+     * 无凭据账号（无密码、未绑 2FA、非正版）：配置阶段先行处理。
+     * <p>
+     * AsyncPlayerConnectionConfigureEvent 早于 onPreLogin 的 AsyncPlayerPreLoginEvent，
+     * 弹窗验证会卡死到超时（reject 开关在 dialog 场景轮不到），此处与连接层拦截口径一致。
+     * @return true 已处理（断连或放行），调用方应直接返回
+     */
+    private boolean rejectNoUsableLoginMethod(PlayerConfigurationConnection conn, UUID uuid, String name) {
+        if (uuid == null || !accounts.hasAccount(uuid) || !accounts.hasNoUsableLoginMethod(uuid)) {
+            return false;
+        }
+        if (plugin.config().protectionMisc().rejectNoAuthAccount()) {
+            if (Debug.on()) {
+                Debug.log("dialog", "pre-join %s: no usable login method, disconnect", Debug.shortId(uuid));
+            }
+            // 连接就此断开，不会进入游戏，立即释放名字认领
+            nameClaims.release(name, conn);
+            conn.disconnect(I18n.msgForLocale("prelogin.account_locked",
+                    PreJoinClientSupport.resolveLocale(conn)));
+            return true;
+        }
+        // 放行：跳过验证窗口（无凭据永远验不过），由 onJoin 的 beginAuthFlow 挂起至超时踢出
+        passToWorld(conn, name);
+        return true;
+    }
+
+    /**
+     * 三种不需要配置阶段窗口的情形，一并放行进世界：
+     * 窗口未启用（回退聊天栏）、已登录（reconfigure 场景）、客户端不支持配置阶段 Dialog
+     * （&lt;1.21.6 收到 Show Dialog 包会断连，同样回退聊天栏提示）。
+     * @return true 已放行，调用方应直接返回
+     */
+    private boolean passWithoutDialog(PlayerConfigurationConnection conn, UUID uuid, String name) {
         if (!plugin.config().login().dialogEnabled()) {
             if (Debug.on()) {
-                Debug.log("dialog", "pre-join %s: dialog disabled, fallback to chat",
-                        Debug.shortId(uuid));
+                Debug.log("dialog", "pre-join %s: dialog disabled, fallback to chat", Debug.shortId(uuid));
             }
             passToWorld(conn, name);
-            return;
+            return true;
         }
-        // 已登录（reconfigure 场景）直接放行
         if (uuid == null || sessions.isLoggedIn(uuid)) {
             if (Debug.on()) {
-                Debug.log("dialog", "pre-join %s: already logged in, pass",
-                        Debug.shortId(uuid));
+                Debug.log("dialog", "pre-join %s: already logged in, pass", Debug.shortId(uuid));
             }
             passToWorld(conn, name);
-            return;
+            return true;
         }
-        // 客户端不支持配置阶段 Dialog（<1.21.6 收到 Show Dialog 包会断连，回退聊天栏提示）
         if (PreJoinClientSupport.dialogsUnsupported(uuid)) {
             if (Debug.on()) {
-                Debug.log("dialog", "pre-join %s: dialogs unsupported, fallback to chat",
-                        Debug.shortId(uuid));
+                Debug.log("dialog", "pre-join %s: dialogs unsupported, fallback to chat", Debug.shortId(uuid));
             }
             passToWorld(conn, name);
-            return;
+            return true;
         }
-        // 登录入口判断与命令路径共用：正版/会话/2FA/无密码账户只在这里判定一次
-        String ip = PreJoinClientSupport.clientIp(conn);
-        LoginEntryResolver.LoginEntry entry = plugin.auth().loginEntry().resolve(uuid, ip);
-        boolean autoLogin = entry.autoLogin();
-        if (!entry.requiresTwoFactor()) {
-            // 免密（正版非回退/IP 会话命中）：放行，由 onJoin 现有免密分支收尾
-            if (autoLogin) {
-                if (Debug.on()) {
-                    Debug.log("dialog", "pre-join %s: auto login (premium/session), pass",
-                            Debug.shortId(uuid));
-                }
-                passToWorld(conn, name);
-                return;
-            }
-            // 无密码账户：仅 2FA 会话命中时免验证码直接登录
-            if (entry.passwordlessAutoLogin()) {
-                if (Debug.on()) {
-                    Debug.log("dialog", "pre-join %s: passwordless 2FA session, mark login",
-                            Debug.shortId(uuid));
-                }
-                outcomes.put(uuid, AuthOutcome.LOGIN);
-                passToWorld(conn, name);
-                return;
-            }
-        }
+        return false;
+    }
 
-        PreJoinSession session = openSession(uuid, conn);
-        // 提为方法作用域：超时断连时仍需玩家语言
-        String locale = PreJoinClientSupport.resolveLocale(conn);
-        try {
-            boolean isLogin = entry.hasAccount();
+    /**
+     * 免密放行：正版非回退或 IP 会话命中时由 onJoin 的免密分支收尾；
+     * 无密码账户仅在 2FA 会话命中时记下登录结果直接放行（跳过验证码窗口）。
+     * @return true 已放行，调用方应直接返回
+     */
+    private boolean passAutoLogin(PlayerConfigurationConnection conn, UUID uuid, String name,
+                                  LoginEntryResolver.LoginEntry entry) {
+        if (entry.requiresTwoFactor()) return false;
+        if (entry.autoLogin()) {
             if (Debug.on()) {
-                String type = (autoLogin || (isLogin && entry.passwordless())) ? "2fa"
-                        : isLogin ? "login" : "register";
-                Debug.log("dialog", "pre-join %s: show %s dialog", Debug.shortId(uuid), type);
+                Debug.log("dialog", "pre-join %s: auto login (premium/session), pass", Debug.shortId(uuid));
             }
-            // 免密（正版/IP）或无密码账户：跳过密码窗口，直接验证验证码
-            if (autoLogin || (isLogin && entry.passwordless())) {
-                session.passwordless2fa = true;
-                twoFactor.markPending(uuid);
-                dialogs.show2fa(session, uuid, locale, null);
-            } else if (isLogin) {
-                dialogs.showLogin(session, uuid, locale, null);
-            } else {
-                dialogs.showRegister(session, uuid, locale, null);
+            passToWorld(conn, name);
+            return true;
+        }
+        if (entry.passwordlessAutoLogin()) {
+            if (Debug.on()) {
+                Debug.log("dialog", "pre-join %s: passwordless 2FA session, mark login", Debug.shortId(uuid));
             }
-            // 阻塞配置线程直到认证完成/超时（虚拟线程阻塞开销极小）。
-            // 配置超时为 0 表示聊天流程无超时，但配置阶段仍需有上限，避免客户端断开后 latch 无人释放。
-            ConfigManager cfg = plugin.config();
-            int configuredTimeout = isLogin ? cfg.login().timeout() : cfg.login().registerTimeout();
-            int timeout = configuredTimeout > 0 ? configuredTimeout : CONFIG_WAIT_FALLBACK_SECONDS;
+            outcomes.put(uuid, AuthOutcome.LOGIN);
+            passToWorld(conn, name);
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * 弹出登录/注册/验证码窗口并阻塞配置线程直到认证完成或超时
+     * （虚拟线程阻塞开销极小；配置超时为 0 表示聊天流程无超时，但配置阶段仍需有上限，
+     * 避免客户端断开后 latch 无人释放）。会话在返回前已从 configSessions 移除并记录结果。
+     */
+    private PreJoinSession awaitAuthentication(PlayerConfigurationConnection conn, UUID uuid,
+                                              String locale, LoginEntryResolver.LoginEntry entry) {
+        PreJoinSession session = openSession(uuid, conn);
+        try {
+            showAuthDialog(session, uuid, locale, entry);
+            int timeout = dialogTimeout(entry.hasAccount());
             // 闭锁结果只用于诊断：认证结果由会话的成功/踢出/回退标记判定
             boolean signalled = awaitSession(session, timeout);
             if (!signalled && Debug.on()) {
@@ -442,18 +476,56 @@ public final class PreJoinAuthListener implements Listener {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } finally {
-            synchronized (configSessions) {
-                boolean current = configSessions.get(uuid) == session;
-                configSessions.remove(uuid, session);
-                if (current && session.success && !session.kicked && !session.fallback) {
-                    outcomes.put(uuid, session.registered ? AuthOutcome.REGISTER : AuthOutcome.LOGIN);
-                    if (Debug.on()) {
-                        Debug.log("dialog", "record pre-join result for %s: %s", Debug.shortId(uuid),
-                                session.registered ? "REGISTER" : "LOGIN");
-                    }
+            recordOutcome(uuid, session);
+        }
+        return session;
+    }
+
+    /** 按登录入口选择窗口：免密或无密码账户跳过密码窗口直接验证验证码，其余按有无账号区分登录/注册 */
+    private void showAuthDialog(PreJoinSession session, UUID uuid, String locale,
+                                LoginEntryResolver.LoginEntry entry) {
+        boolean isLogin = entry.hasAccount();
+        if (Debug.on()) {
+            String type = (entry.autoLogin() || (isLogin && entry.passwordless())) ? "2fa"
+                    : isLogin ? "login" : "register";
+            Debug.log("dialog", "pre-join %s: show %s dialog", Debug.shortId(uuid), type);
+        }
+        if (entry.autoLogin() || (isLogin && entry.passwordless())) {
+            session.passwordless2fa = true;
+            twoFactor.markPending(uuid);
+            dialogs.show2fa(session, uuid, locale, null);
+        } else if (isLogin) {
+            dialogs.showLogin(session, uuid, locale, null);
+        } else {
+            dialogs.showRegister(session, uuid, locale, null);
+        }
+    }
+
+    /** 配置阶段等待上限：0 按聊天流程"不限时"处理，但仍需兜底，避免客户端断开后 latch 无人释放 */
+    private int dialogTimeout(boolean isLogin) {
+        ConfigManager cfg = plugin.config();
+        int configuredTimeout = isLogin ? cfg.login().timeout() : cfg.login().registerTimeout();
+        return configuredTimeout > 0 ? configuredTimeout : CONFIG_WAIT_FALLBACK_SECONDS;
+    }
+
+    /** 会话收尾：从 configSessions 移除，并把成功的认证结果留给 onJoin 消费 */
+    private void recordOutcome(UUID uuid, PreJoinSession session) {
+        synchronized (configSessions) {
+            boolean current = configSessions.get(uuid) == session;
+            configSessions.remove(uuid, session);
+            if (current && session.success && !session.kicked && !session.fallback) {
+                outcomes.put(uuid, session.registered ? AuthOutcome.REGISTER : AuthOutcome.LOGIN);
+                if (Debug.on()) {
+                    Debug.log("dialog", "record pre-join result for %s: %s", Debug.shortId(uuid),
+                            session.registered ? "REGISTER" : "LOGIN");
                 }
             }
         }
+    }
+
+    /** 窗口结束后的收尾：被接管/客户端离开/回退聊天栏/认证成功/超时未完成 */
+    private void finishDialog(PlayerConfigurationConnection conn, UUID uuid, String name,
+                              PreJoinSession session, String locale) {
         // 被接管的旧会话：连接已被 disconnect，不会进入游戏，释放名字认领
         if (session.kicked) {
             nameClaims.release(name, conn);
@@ -467,9 +539,7 @@ public final class PreJoinAuthListener implements Listener {
         }
         // 发送窗口失败回退聊天栏：仍会进入游戏，认领由 onJoin 释放
         if (session.fallback) return;
-        if (session.success) {
-            return;
-        }
+        if (session.success) return;
         // 超时未完成：kick-on-timeout 开启时踢出（连接断开，释放认领）；
         // 关闭时由 onJoin 的 beginAuthFlow 接管（仍会进入游戏，认领保留到 onJoin）
         if (plugin.config().login().kickOnTimeout()) {

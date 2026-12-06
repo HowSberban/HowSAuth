@@ -2,30 +2,29 @@ package org.howsauth.plugin.auth;
 
 import org.howsauth.plugin.Debug;
 import org.howsauth.plugin.HowSAuth;
-import org.howsauth.plugin.I18n;
 import org.howsauth.plugin.config.ConfigManager;
 import org.howsauth.plugin.data.PlayerDataManager;
 import org.howsauth.plugin.data.PlayerData;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 
-import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 
 /**
- * 账号生命周期：注册（含 IP 名额与并发原子性）、注销、原版玩家数据删除与迁移、
- * 正版升级/降级标记与迁移，以及账号属性查询（是否注册/正版/无密码/无可用登录方式）。
+ * 账号生命周期：注册（含 IP 名额与并发原子性）、注销、原版玩家数据删除，
+ * 以及账号属性查询（是否注册/正版/无密码/无可用登录方式）。
  * <p>
- * <b>跨服务协作</b>：注销需要清除由各服务持有的残留状态（会话、失败计数、2FA），
- * 故本类依赖 {@link SessionStore}/{@link FailProtection}/{@link TwoFactorAuth}；
+ * 登录方式的状态（升级/降级标记、覆盖冲突、正版回退标记）不在这里，见 {@link AccountModeSwitch}：
+ * 那些随"用哪套身份登录"变化，这里随"账号是否存在"变化。
+ * <p>
+ * <b>跨服务协作</b>：注销需要清除由各服务持有的残留状态（会话、失败计数、2FA、登录方式标记），
+ * 故本类依赖 {@link SessionStore}/{@link FailProtection}/{@link TwoFactorAuth}/{@link AccountModeSwitch}；
  * 批量注销后的全局过期状态清理由组装根以 {@code expiredStateCleanup} 回调提供，
  * 避免本类反向依赖 {@link AuthManager}。
  * <p>
  * <b>线程契约</b>：bcrypt 校验与文件 IO 一律在异步线程执行，结果回调回到玩家区域线程；
- * 标记集合为并发 Set/Map。
+ * 注销为同步操作，其状态清理均为并发容器。
  */
 public final class AccountLifecycle {
 
@@ -38,24 +37,16 @@ public final class AccountLifecycle {
     private final TwoFactorAuth twoFactor;
     // 原版玩家数据文件（.dat/advancements/stats）的删除与迁移：注销流程的收尾步骤
     private final PlayerFiles playerFiles;
+    // 登录方式状态（升级/降级/回退标记与覆盖冲突）：注销时一并清空
+    private final AccountModeSwitch modes;
     // 组装根提供的"清理全部服务过期状态"回调（批量注销时顺手清理，防止累积）
     private final Runnable expiredStateCleanup;
-
-    // 待升级离线账号（离线 UUID）：玩家执行升级指令后标记，下次登录时尝试正版验证
-    private final Set<UUID> pendingUpgrade = ConcurrentHashMap.newKeySet();
-    // 升级到已存在正版 UUID 时等待玩家确认覆盖/保留的冲突
-    private final UpgradeConflictService upgradeConflicts = new UpgradeConflictService();
-    // 正版账号降级标记（内存，不持久化）：下次进入时迁移数据到离线 UUID
-    private final Set<UUID> pendingDowngrade = ConcurrentHashMap.newKeySet();
-    // 正版验证失败回退进入的正版玩家（正版 UUID → 标记时间戳）：本次需密码登录，不自动免密。
-    // 标记仅代表当前连接会话，正常路径由退出清理；未进世界即断开的连接无退出事件，靠 TTL 过期兜底，
-    // TTL 复用回退确认窗口（premium.fallback.cache-seconds）
-    private final Map<UUID, Long> premiumFallback = new ConcurrentHashMap<>();
     private volatile Consumer<UUID> unregisterConfirmInvalidator;
 
     AccountLifecycle(HowSAuth plugin, PlayerDataManager dataManager, ConfigManager configManager,
                      AuthEvents events, SessionStore sessions, FailProtection failProtection,
-                     TwoFactorAuth twoFactor, PlayerFiles playerFiles, Runnable expiredStateCleanup) {
+                     TwoFactorAuth twoFactor, PlayerFiles playerFiles, AccountModeSwitch modes,
+                     Runnable expiredStateCleanup) {
         this.plugin = plugin;
         this.dataManager = dataManager;
         this.configManager = configManager;
@@ -64,6 +55,7 @@ public final class AccountLifecycle {
         this.failProtection = failProtection;
         this.twoFactor = twoFactor;
         this.playerFiles = playerFiles;
+        this.modes = modes;
         this.expiredStateCleanup = expiredStateCleanup;
     }
 
@@ -160,11 +152,6 @@ public final class AccountLifecycle {
         if (invalidator != null) invalidator.accept(uuid);
     }
 
-    /** 诊断：当前处于正版回退标记状态的玩家数 */
-    int premiumFallbackCount() {
-        return premiumFallback.size();
-    }
-
     /**
      * 异步校验自助注销凭据：按账户持有情况校验密码与 2FA 验证码（均已绑定时两项都须通过），
      * 正版账户凭正版验证直接通过。bcrypt 校验在异步线程执行，结果回调回到玩家区域线程
@@ -197,6 +184,10 @@ public final class AccountLifecycle {
         });
     }
 
+    /**
+     * 注销账号：删除账号记录、清除各服务持有的该玩家状态、按配置处理原版数据文件，最后触发注销事件。
+     * @return true 账号存在并已注销；false 账号本就不存在
+     */
     public boolean unregister(UUID uuid) {
         if (!dataManager.hasAccount(uuid)) {
             if (Debug.on()) {
@@ -205,6 +196,17 @@ public final class AccountLifecycle {
             return false;
         }
         dataManager.removePlayer(uuid);
+        clearServiceState(uuid);
+        handleVanillaDataOnUnregister(uuid);
+        events.unregister(uuid);
+        return true;
+    }
+
+    /**
+     * 清除各服务持有的该玩家状态：登录态、2FA 待验证与防重放计数、失败计数、过渡标记、
+     * 登录方式标记与原版数据迁移标记。账号已不存在，这些状态若残留，同名重新注册的新账号会带上上一任的状态。
+     */
+    private void clearServiceState(UUID uuid) {
         sessions.invalidateLoggedIn(uuid);
         twoFactor.clearPending(uuid);
         twoFactor.clearPendingSecret(uuid);
@@ -213,124 +215,41 @@ public final class AccountLifecycle {
         failProtection.clear(uuid);
         sessions.removeInvulnerablePending(uuid);
         sessions.consumeSpectatorPending(uuid);
-        pendingUpgrade.remove(uuid);
-        upgradeConflicts.removeFor(uuid);
-        pendingDowngrade.remove(uuid);
-        premiumFallback.remove(uuid);
         sessions.clearLoginSession(uuid);
         twoFactor.clearSession(uuid);
-        // 根据配置决定是否删除 Minecraft 原版玩家数据（player.dat）
-        if (configManager.settings().realUnreg()) {
-            // 记录注销时间，5 秒内拒绝重连，确保 .dat 删除完成
-            sessions.markRecentUnregister(uuid);
-            if (Bukkit.getPlayer(uuid) != null) {
-                // 玩家在线：标记后由 PlayerQuitEvent 删除（避免文件锁冲突）
-                if (Debug.on()) {
-                    Debug.log("auth", "unregister %s: account removed, vanilla data delete deferred to quit",
-                            Debug.shortId(uuid));
-                }
-                sessions.addPendingDatDelete(uuid);
-            } else {
-                // 玩家离线：无文件锁，立即安排删除（异步：删除含等待 .dat 保存完成的重试循环，
-                // 本方法可能由命令/API 在主线程调用，不得在此阻塞）
-                if (Debug.on()) {
-                    Debug.log("auth", "unregister %s: account removed, vanilla data delete scheduled",
-                            Debug.shortId(uuid));
-                }
-                playerFiles.deleteAsync(uuid);
-            }
-            // 顺手清理已过期的踢出记录、失败计数和注销拒绝重连记录，防止批量注销时累积
-            expiredStateCleanup.run();
-        } else {
+        modes.purge(uuid);
+        // 该账号若仍有未完成的原版数据迁移：标记一并丢弃，同名重新注册得到同一 UUID 时不被旧数据覆盖
+        plugin.dataMigration().abandon(uuid);
+    }
+
+    /** 按 account.real-delete 决定是否删除原版玩家数据；在线玩家延到退出事件（避免文件锁冲突） */
+    private void handleVanillaDataOnUnregister(UUID uuid) {
+        if (!configManager.settings().realUnreg()) {
             if (Debug.on()) {
                 Debug.log("auth", "unregister %s: account removed, vanilla data kept (real-unreg off)",
                         Debug.shortId(uuid));
             }
+            return;
         }
-        events.unregister(uuid);
-        return true;
-    }
-
-    // ===== 离线账号升级为正版 =====
-
-    /** 切换升级标记：无标记则打上（返回 true），已有标记则取消（返回 false）。 */
-    public boolean toggleUpgrade(UUID offlineUuid) {
-        if (!pendingUpgrade.add(offlineUuid)) {
-            pendingUpgrade.remove(offlineUuid);
-            return false;
+        // 记录注销时间，5 秒内拒绝重连，确保 .dat 删除完成
+        sessions.markRecentUnregister(uuid);
+        if (Bukkit.getPlayer(uuid) != null) {
+            // 玩家在线：标记后由 PlayerQuitEvent 删除（避免文件锁冲突）
+            if (Debug.on()) {
+                Debug.log("auth", "unregister %s: account removed, vanilla data delete deferred to quit",
+                        Debug.shortId(uuid));
+            }
+            sessions.addPendingDatDelete(uuid);
+        } else {
+            // 玩家离线：无文件锁，立即安排删除（异步：删除含等待 .dat 保存完成的重试循环，
+            // 本方法可能由命令/API 在主线程调用，不得在此阻塞）
+            if (Debug.on()) {
+                Debug.log("auth", "unregister %s: account removed, vanilla data delete scheduled",
+                        Debug.shortId(uuid));
+            }
+            playerFiles.deleteAsync(uuid);
         }
-        return true;
-    }
-
-    /** 取消升级标记（返回 true 表示此前存在） */
-    public boolean cancelUpgrade(UUID offlineUuid) {
-        return pendingUpgrade.remove(offlineUuid);
-    }
-
-    /** 检查离线账号是否有升级标记 */
-    public boolean hasPendingUpgrade(UUID offlineUuid) {
-        return pendingUpgrade.contains(offlineUuid);
-    }
-
-    /** 清除升级标记（验证成功、确认完成或失败回退时调用） */
-    public void clearUpgradePending(UUID offlineUuid) {
-        pendingUpgrade.remove(offlineUuid);
-    }
-
-    /** 等待玩家确认的覆盖冲突与延迟迁移 */
-    public UpgradeConflictService upgradeConflicts() {
-        return upgradeConflicts;
-    }
-
-    // ===== 正版账号降级为离线 =====
-
-    /** 打上降级标记（返回 true 表示新标记，false 表示此前已标记） */
-    public boolean markDowngrade(UUID premiumUuid) {
-        return pendingDowngrade.add(premiumUuid);
-    }
-
-    /** 取消降级标记（返回 true 表示已移除，false 表示此前无标记） */
-    public boolean cancelDowngrade(UUID premiumUuid) {
-        return pendingDowngrade.remove(premiumUuid);
-    }
-
-    /** 检查正版账号是否有降级标记 */
-    public boolean hasPendingDowngrade(UUID premiumUuid) {
-        return pendingDowngrade.contains(premiumUuid);
-    }
-
-    /**
-     * 执行降级迁移（正版 UUID → 离线 UUID）：账号数据与原版玩家数据一并迁移，
-     * 此后以密码或 2FA 登录。正版记录不存在时跳过（注销竞态，标记已由注销清理）
-     */
-    public void executeDowngrade(UUID premiumUuid, UUID offlineUuid, String name) {
-        if (!dataManager.migrateToOffline(premiumUuid, offlineUuid)) return;
-        playerFiles.migrateAsync(premiumUuid, offlineUuid);
-        pendingDowngrade.remove(premiumUuid);
-        premiumFallback.remove(premiumUuid);
-        plugin.getLogger().info(I18n.get("log.downgrade_migrated", name));
-    }
-
-    /** 标记正版玩家本次为正版验证失败回退进入（需密码登录） */
-    public void markPremiumFallback(UUID premiumUuid) {
-        premiumFallback.put(premiumUuid, System.currentTimeMillis());
-    }
-
-    /** 清除正版回退标记（密码登录成功或下次正版验证成功时调用） */
-    public void clearPremiumFallback(UUID premiumUuid) {
-        premiumFallback.remove(premiumUuid);
-    }
-
-    /** 正版玩家是否为验证失败回退进入（本次需密码登录）。
-     *  超过回退确认窗口的残留标记视为过期（回退后未进世界即断开的连接无退出事件清理），按正常正版流程处理 */
-    public boolean isPremiumFallback(UUID premiumUuid) {
-        Long markedAt = premiumFallback.get(premiumUuid);
-        if (markedAt == null) return false;
-        long ttl = configManager.premium().fallbackCacheSeconds() * 1000L;
-        if (System.currentTimeMillis() - markedAt >= ttl) {
-            premiumFallback.remove(premiumUuid);
-            return false;
-        }
-        return true;
+        // 顺手清理已过期的踢出记录、失败计数和注销拒绝重连记录，防止批量注销时累积
+        expiredStateCleanup.run();
     }
 }

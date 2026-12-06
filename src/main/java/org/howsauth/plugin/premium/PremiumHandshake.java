@@ -85,7 +85,7 @@ final class PremiumHandshake {
         if (profile.exists() && !profile.premium()) {
             // 2. 离线玩家：仅当正版验证总开关开启且有升级标记时拦截做正版验证
             //    （升级成功则迁移账号，失败则回退离线），否则不拦截，由服务端原生处理
-            if (!config.premium().enabled() || !plugin.accounts().hasPendingUpgrade(profile.uuid())) {
+            if (!config.premium().enabled() || !plugin.accountModes().hasPendingUpgrade(profile.uuid())) {
                 return;
             }
             upgradeAttempt = true;
@@ -101,8 +101,8 @@ final class PremiumHandshake {
         // 离线登录（离线 UUID 进入，密码或 2FA 登录）。LoginStart 阶段即可算出离线 UUID，
         // 此时迁移确保后续配置阶段认证读到离线账号
         if (profile.exists() && profile.premium()
-                && plugin.accounts().hasPendingDowngrade(profile.uuid())) {
-            plugin.accounts().executeDowngrade(profile.uuid(), OfflineUuids.of(username), username);
+                && plugin.accountModes().hasPendingDowngrade(profile.uuid())) {
+            plugin.accountModes().executeDowngrade(profile.uuid(), OfflineUuids.of(username), username);
             return;
         }
 
@@ -128,7 +128,7 @@ final class PremiumHandshake {
             plugin.getLogger().info(I18n.get("log.premium_fallback_login", username, profile.uuid()));
             event.setCancelled(true);
             // 标记本次需密码登录，onJoin 时不自动免密
-            plugin.accounts().markPremiumFallback(profile.uuid());
+            plugin.accountModes().markPremiumFallback(profile.uuid());
             SessionContext session = new SessionContext();
             session.username(username);
             session.ip(ip);
@@ -180,7 +180,7 @@ final class PremiumHandshake {
                         dataService.markOfflineConfirmed(s.ip(), s.username());
                     } else if (s.isUpgradeAttempt()) {
                         // 升级尝试在验证前断开 → 回退离线，清除升级标记
-                        plugin.accounts().clearUpgradePending(s.offlineUuid());
+                        plugin.accountModes().clearUpgradePending(s.offlineUuid());
                     } else if (s.premiumAccount() && config.premium().passwordFallbackEnabled()) {
                         // 已注册正版玩家使用离线启动器，无法回应 EncryptionRequest 即断开 →
                         // 记录回退标记，下次重连跳过正版验证，以正版 UUID 进入并用密码登录

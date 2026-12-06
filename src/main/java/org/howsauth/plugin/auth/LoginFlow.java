@@ -10,10 +10,6 @@ import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
@@ -149,13 +145,10 @@ public final class LoginFlow {
 
     /** 玩家退出事件中调用：执行此前延迟的升级选择；没有待处理选择时返回 false。 */
     public boolean resolveDeferredUpgradeConflict(UUID playerUuid) {
-        UpgradeConflictService.Deferred deferred = accounts.upgradeConflicts().takeDeferred(playerUuid);
+        UpgradeConflictService.Deferred deferred = plugin.accountModes().upgradeConflicts().takeDeferred(playerUuid);
         if (deferred == null) return false;
         return resolveUpgradeConflict(deferred.premiumUuid(), deferred.choice());
     }
-
-    /** 等待原版玩家数据文件迁移的上限：三个文件各自最多重试 5 秒，另留余量 */
-    private static final long DATA_FILE_WAIT_MILLIS = 20_000L;
 
     /**
      * 取消升级冲突（世界内 {@code /upgrade cancel}）：只清理冲突与升级标记，
@@ -169,40 +162,25 @@ public final class LoginFlow {
      * 应用玩家对“升级目标 UUID 已有账号”的选择。
      * 世界内调用方必须先断开连接；配置阶段调用方尚未进入世界，可同步应用后继续。
      * 取消：保留双方记录；不覆盖：删除离线记录但保留目标数据与原版文件；覆盖：离线数据接管目标。
-     * @return true 选择已应用；false 冲突不存在（已被处理/清理）
+     * @return true 选择已应用；false 冲突不存在或账号记录迁移未成功（已被处理/清理）
      */
     public boolean resolveUpgradeConflict(UUID premiumUuid, UpgradeConflictService.Choice choice) {
-        return applyUpgradeChoice(premiumUuid, choice).applied();
+        return applyUpgradeChoice(premiumUuid, choice);
     }
 
     /**
-     * 应用升级选择，并等待原版玩家数据文件迁移完成。
+     * 应用升级选择并结算原版玩家数据文件迁移。
      * <p>
      * Pre-join Dialog 的“覆盖”分支用本方法：玩家不断线直接进服，.dat 迁移必须先于
      * 服务端加载该 UUID 的玩家数据完成，否则进服后的自动保存会覆盖迁移结果（背包/成就丢失）。
-     * @return true 已应用且文件迁移完成；false 冲突不存在或迁移/等待失败（调用方应断连兜底）
+     * 等待与失败处理全部交给 {@link PlayerDataMigration#settle}：在途迁移等它结束，遗留的补做一次，
+     * 仍失败则备份原数据并登记通知——玩家照常进入世界，进服后收到提示。
+     * @return true 账号记录迁移已应用（文件迁移的结果由结算负责）；false 账号记录迁移未应用（调用方应断连兜底）
      */
     public boolean resolveUpgradeConflictAwaitingData(UUID premiumUuid, UpgradeConflictService.Choice choice) {
-        Resolution resolution = applyUpgradeChoice(premiumUuid, choice);
-        if (!resolution.applied()) return false;
-        try {
-            resolution.dataFiles().get(DATA_FILE_WAIT_MILLIS, TimeUnit.MILLISECONDS);
-            return true;
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return false;
-        } catch (ExecutionException | TimeoutException e) {
-            plugin.getLogger().warning(I18n.get("log.migrate_failed",
-                    "upgrade player data files: " + e.getMessage()));
-            return false;
-        }
-    }
-
-    /** 升级选择的执行结果：是否应用成功 + 原版数据文件迁移完成信号（无文件迁移时已完成） */
-    private record Resolution(boolean applied, CompletableFuture<Void> dataFiles) {
-        static Resolution rejected() {
-            return new Resolution(false, CompletableFuture.completedFuture(null));
-        }
+        if (!applyUpgradeChoice(premiumUuid, choice)) return false;
+        plugin.dataMigration().settle(premiumUuid);
+        return true;
     }
 
     /**
@@ -211,9 +189,9 @@ public final class LoginFlow {
      *                         由退出清理或后续登录收尾处理
      */
     private UpgradeConflictService.Confirmation removeConflict(UUID premiumUuid, boolean consumeSpectator) {
-        UpgradeConflictService.Confirmation conflict = accounts.upgradeConflicts().remove(premiumUuid);
+        UpgradeConflictService.Confirmation conflict = plugin.accountModes().upgradeConflicts().remove(premiumUuid);
         if (conflict == null) return null;
-        accounts.clearUpgradePending(conflict.offlineUuid());
+        plugin.accountModes().clearUpgradePending(conflict.offlineUuid());
         if (consumeSpectator) {
             sessions.consumeSpectatorPending(conflict.premiumUuid());
         }
@@ -224,13 +202,16 @@ public final class LoginFlow {
         return conflict;
     }
 
-    private Resolution applyUpgradeChoice(UUID premiumUuid, UpgradeConflictService.Choice choice) {
-        CompletableFuture<Void> noDataFiles = CompletableFuture.completedFuture(null);
+    /**
+     * 应用升级选择；“覆盖”时随即启动原版数据文件迁移（由 {@link PlayerDataMigration} 跟踪与结算）。
+     * @return true 账号记录迁移已应用；false 冲突不存在或账号记录迁移失败
+     */
+    private boolean applyUpgradeChoice(UUID premiumUuid, UpgradeConflictService.Choice choice) {
         UpgradeConflictService.Confirmation conflict = removeConflict(premiumUuid, true);
-        if (conflict == null) return Resolution.rejected();
+        if (conflict == null) return false;
         switch (choice) {
             case CANCEL -> {
-                return new Resolution(true, noDataFiles);
+                return true;
             }
             case KEEP -> {
                 boolean ok = dataManager.migrateToPremiumInheritingTarget(conflict.offlineUuid(),
@@ -239,7 +220,7 @@ public final class LoginFlow {
                     plugin.getLogger().warning(I18n.get("log.migrate_failed",
                             "upgrade keep target missing for " + conflict.username()));
                 }
-                return new Resolution(ok, noDataFiles);
+                return ok;
             }
             case OVERWRITE -> {
                 boolean ok = dataManager.migrateToPremium(conflict.offlineUuid(), conflict.premiumUuid(),
@@ -248,13 +229,13 @@ public final class LoginFlow {
                     // 失败不能静默：调用方可能丢弃返回值，这里必须留下可诊断的日志
                     plugin.getLogger().warning(I18n.get("log.migrate_failed",
                             "upgrade overwrite failed for " + conflict.username()));
-                    return new Resolution(false, noDataFiles);
+                    return false;
                 }
-                return new Resolution(true,
-                        plugin.playerFiles().migrateAsync(conflict.offlineUuid(), conflict.premiumUuid()));
+                plugin.dataMigration().migrate(conflict.offlineUuid(), conflict.premiumUuid());
+                return true;
             }
             default -> {
-                return Resolution.rejected();
+                return false;
             }
         }
     }
@@ -383,7 +364,7 @@ public final class LoginFlow {
         twoFactor.clearPendingSecret(uuid);
         // 清除正版回退标记（会话级状态：本次连接要求密码登录，退出即失效，
         // 防止残留标记使下次验证成功的连接仍误走密码路径）
-        accounts.clearPremiumFallback(uuid);
+        plugin.accountModes().clearPremiumFallback(uuid);
         // 注意：不清除失败计数与踢出记录（FailProtection 持有的两个 Map）。
         // 玩家被踢出或退出会触发 PlayerQuitEvent → 本方法；若在此清除，
         // 攻击者可通过"失败1-2次→重连"重置连续失败计数、或借被踢重连绕过踢出期，

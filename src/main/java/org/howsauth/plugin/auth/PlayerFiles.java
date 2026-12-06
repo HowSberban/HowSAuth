@@ -8,6 +8,12 @@ import org.bukkit.Bukkit;
 import org.bukkit.World;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.OffsetDateTime;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
@@ -18,8 +24,9 @@ import java.util.concurrent.CompletableFuture;
  * 故此从 {@link AccountLifecycle} 独立出来：账号逻辑的改动不牵连文件路径处理，
  * 世界目录结构（26.1+ 的 players/ 布局）也只在此处感知。
  * <p>
- * <b>线程契约</b>：本类所有公开入口都在异步调度器上执行真正的文件 IO 与重试 sleep，
- * 调用方不会被阻塞；阻塞式的重试循环 {@code retryDelete} 为私有，只由本类内部调度。
+ * <b>线程契约</b>：删除与迁移的公开入口自行把文件 IO 与重试 sleep 调度到异步调度器，调用方不会被阻塞；
+ * 供进服前结算使用的 {@code migrateOnce} / {@code backupOriginals} 则是阻塞式的同步方法，
+ * 由 {@link PlayerDataMigration} 保证只在异步线程上调用。
  */
 public final class PlayerFiles {
 
@@ -39,6 +46,9 @@ public final class PlayerFiles {
     private final SessionStore sessions;
     // 缓存世界结构类型：26.1+ 采用新结构（players/data + dimensions/minecraft/overworld）
     private final boolean newWorldStructure;
+    // 迁移失败后的重试窗口（毫秒）：生产恒为 MIGRATE_RETRY_WINDOW_MS；测试可缩短，让失败分支不必空等 5 秒。
+    // volatile：测试在构造后注入，而读发生在异步调度线程上
+    private volatile long migrateRetryWindowMs = MIGRATE_RETRY_WINDOW_MS;
 
     PlayerFiles(HowSAuth plugin, ConfigManager configManager, SessionStore sessions) {
         this.plugin = plugin;
@@ -127,15 +137,11 @@ public final class PlayerFiles {
      * @return true 表示文件已删除或不存在（成功）；false 表示文件仍存在（需重试）
      */
     private boolean delete(UUID uuid) {
-        World world = Bukkit.getWorlds().getFirst();
-        File worldRoot = worldRoot(world);
-        if (worldRoot == null) {
-            plugin.getLogger().warning(I18n.get("log.player_data_dir_not_found", world.getWorldFolder().getAbsolutePath()));
-            return true; // 目录不存在视为无需删除，停止重试
-        }
+        File worldRoot = requireWorldRoot();
+        if (worldRoot == null) return true; // 目录不存在视为无需删除，停止重试
 
-        String[] dirs = playerDataDirs();
-        File dataDir = new File(worldRoot, dirs[0]);
+        List<PlayerDataFile> files = playerDataFiles();
+        File dataDir = new File(worldRoot, files.getFirst().dir());
         // 期望的玩家数据目录不存在：多为版本判定与实际世界结构不符，删除会静默跳过，显式告警
         if (!dataDir.isDirectory()) {
             plugin.getLogger().warning(I18n.get("log.player_data_dir_missing", dataDir.getAbsolutePath()));
@@ -146,26 +152,28 @@ public final class PlayerFiles {
             plugin.getLogger().warning(I18n.get("log.delete_player_data_backup_failed", datOldFile.getAbsolutePath()));
         }
 
-        // 删除 .dat、advancements/.json、stats/.json，任一失败则重试
-        return deletePlayerFile(dataDir, uuid, ".dat")
-                && deletePlayerFile(new File(worldRoot, dirs[1]), uuid, ".json")
-                && deletePlayerFile(new File(worldRoot, dirs[2]), uuid, ".json");
+        // 三件套任一失败则重试
+        boolean ok = true;
+        for (PlayerDataFile file : files) {
+            ok &= deletePlayerFile(new File(worldRoot, file.dir()), uuid, file.ext());
+        }
+        return ok;
     }
 
     /**
-     * 将离线账号的原版玩家数据（player.dat、advancements、stats）迁移到正版 UUID。
-     * 升级后 UUID 变化，若不迁移这些文件，玩家的背包/成就/统计会丢失。
-     * 异步执行文件重命名（阻塞文件 IO，调用方无需关心线程）。
+     * 将原 UUID 下的原版玩家数据（player.dat、advancements、stats）迁移到新 UUID。
+     * 升级/降级后 UUID 变化，若不迁移这些文件，玩家的背包/成就/统计会丢失。
+     * 异步执行文件重命名（阻塞文件 IO 与重试 sleep，调用方无需关心线程）。
      *
-     * @return 迁移任务完成信号：迁移正常结束（含"目录不存在"这类跳过）时正常完成，
-     *         仅内部抛出未预期异常时异常完成。调用方可等待它，确保玩家进服前文件已就位。
+     * @return 迁移任务完成信号：三个文件全部就位（含"目录不存在/文件不存在"这类无需迁移的跳过）时正常完成，
+     *         任一文件在 {@link #migrateRetryWindowMs} 内仍无法就位时异常完成。调用方可等待它，确保玩家进服前文件已就位。
      */
     public CompletableFuture<Void> migrateAsync(UUID fromUuid, UUID toUuid) {
         CompletableFuture<Void> completion = new CompletableFuture<>();
         try {
             Bukkit.getAsyncScheduler().runNow(plugin, task -> {
                 try {
-                    if (migrateFiles(fromUuid, toUuid)) {
+                    if (migrateFiles(fromUuid, toUuid, migrateRetryWindowMs)) {
                         completion.complete(null);
                     } else {
                         completion.completeExceptionally(new IllegalStateException(
@@ -183,45 +191,100 @@ public final class PlayerFiles {
         return completion;
     }
 
-    /** 迁移三件套（.dat / advancements / stats）；只在异步调度器线程执行 */
-    private boolean migrateFiles(UUID fromUuid, UUID toUuid) {
-        World world = Bukkit.getWorlds().getFirst();
-        File worldRoot = worldRoot(world);
-        if (worldRoot == null) {
-            plugin.getLogger().warning(I18n.get("log.player_data_dir_not_found", world.getWorldFolder().getAbsolutePath()));
-            return false;
-        }
-        String[] dirs = playerDataDirs();
-        File dataDir = new File(worldRoot, dirs[0]);
+    /**
+     * 同步补做一次迁移，失败不等待重试。
+     * <p>
+     * 供玩家进服前结算遗留迁移时调用：此时服务端尚未加载该玩家的数据，不存在"退出保存占用文件"的竞争，
+     * 一次不成功基本是文件被外部程序锁住，等几秒也无济于事，直接交由调用方按失败处理。
+     * <b>会阻塞调用线程（毫秒级）</b>，只允许从异步线程调用。
+     *
+     * @return true 表示三个文件全部就位（含无需迁移的跳过）；false 表示仍有文件留在原 UUID 下
+     */
+    public boolean migrateOnce(UUID fromUuid, UUID toUuid) {
+        return migrateFiles(fromUuid, toUuid, 0L);
+    }
+
+    /** 迁移三件套（.dat / advancements / stats）；只在异步线程执行 */
+    private boolean migrateFiles(UUID fromUuid, UUID toUuid, long retryWindowMs) {
+        File worldRoot = requireWorldRoot();
+        if (worldRoot == null) return false;
+        List<PlayerDataFile> files = playerDataFiles();
+        File dataDir = new File(worldRoot, files.getFirst().dir());
         // 期望的玩家数据目录不存在：多为版本判定与实际世界结构不符，迁移会静默跳过，显式告警
         if (!dataDir.isDirectory()) {
             plugin.getLogger().warning(I18n.get("log.player_data_dir_missing", dataDir.getAbsolutePath()));
         }
         boolean ok = true;
-        // 不用 && 短路：一个文件失败时仍尝试其余文件，最后统一报告失败
-        ok &= renamePlayerFile(dataDir, fromUuid, toUuid, ".dat");
-        ok &= renamePlayerFile(new File(worldRoot, dirs[1]), fromUuid, toUuid, ".json");
-        ok &= renamePlayerFile(new File(worldRoot, dirs[2]), fromUuid, toUuid, ".json");
+        // 不用短路：一个文件失败时仍尝试其余文件，最后统一报告失败
+        for (PlayerDataFile file : files) {
+            ok &= renamePlayerFile(new File(worldRoot, file.dir()), fromUuid, toUuid, file.ext(), retryWindowMs);
+        }
         return ok;
     }
 
     /**
-     * 将玩家文件 &lt;from&gt;.&lt;ext&gt; 重命名为 &lt;to&gt;.&lt;ext&gt;（目标已存在则先删除旧目标）。
-     * 退出保存可能短暂占用目标文件，因此失败后重试；重试仍失败才告警。
+     * 备份仍留在原 UUID 下的原版玩家数据（迁移失败后调用）：复制到插件数据目录下
+     * {@code failed-migrations/<目标UUID>_随机后缀/}，保持原相对目录结构（playerdata / advancements / stats），
+     * 管理员可按目录原样拷回。只复制不移动，原文件留在原处。
+     * 单个文件复制失败只告警并继续其余文件。
+     * <b>会阻塞调用线程</b>，只允许从异步线程调用。
+     *
+     * @return 备份目录；世界根目录不存在或没有任何原文件可备份时返回 null
      */
-    private boolean renamePlayerFile(File dir, UUID from, UUID to, String ext) {
+    public File backupOriginals(UUID fromUuid, UUID toUuid) {
+        File worldRoot = requireWorldRoot();
+        if (worldRoot == null) return null;
+        Path backupDir = null;
+        for (PlayerDataFile file : playerDataFiles()) {
+            File src = new File(new File(worldRoot, file.dir()), fromUuid + file.ext());
+            if (!src.isFile()) continue;
+            try {
+                if (backupDir == null) {
+                    Path parent = new File(plugin.getDataFolder(), "failed-migrations").toPath();
+                    Files.createDirectories(parent);
+                    backupDir = Files.createTempDirectory(parent, toUuid + "_");
+                }
+                Path target = backupDir.resolve(file.dir()).resolve(src.getName());
+                Files.createDirectories(target.getParent());
+                Files.copy(src.toPath(), target);
+            } catch (IOException e) {
+                plugin.getLogger().warning(I18n.get("log.migrate_backup_file_failed",
+                        src.getAbsolutePath(), e.getMessage()));
+            }
+        }
+        if (backupDir == null) return null;
+        writeBackupInfo(backupDir, fromUuid, toUuid);
+        return backupDir.toFile();
+    }
+
+    /** 写入备份说明（来源/目标 UUID 与时间），便于管理员日后对照恢复 */
+    private void writeBackupInfo(Path backupDir, UUID fromUuid, UUID toUuid) {
+        Path info = backupDir.resolve("info.txt");
+        try {
+            Files.writeString(info, "from=" + fromUuid + "\nto=" + toUuid + "\ncreated=" + OffsetDateTime.now() + "\n",
+                    StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            plugin.getLogger().warning(I18n.get("log.migrate_backup_file_failed", info.toString(), e.getMessage()));
+        }
+    }
+
+    /**
+     * 将玩家文件 &lt;from&gt;.&lt;ext&gt; 重命名为 &lt;to&gt;.&lt;ext&gt;（目标已存在则先删除旧目标）。
+     * 退出保存可能短暂占用目标文件，因此失败后在重试窗口内重试；窗口耗尽仍失败才告警。
+     *
+     * @param retryWindowMs 首次失败后的重试窗口（毫秒），每 {@link #MIGRATE_RETRY_MS} 重试一次；0 表示只尝试一次
+     */
+    private boolean renamePlayerFile(File dir, UUID from, UUID to, String ext, long retryWindowMs) {
         if (!dir.isDirectory()) return true;
         File src = new File(dir, from + ext);
         if (!src.exists()) return true;
         File dst = new File(dir, to + ext);
-        long deadline = System.currentTimeMillis() + MIGRATE_RETRY_WINDOW_MS;
-        while (System.currentTimeMillis() < deadline) {
+        long deadline = System.currentTimeMillis() + retryWindowMs;
+        while (true) {
             if (!src.exists()) return true;
-            if (dst.exists() && !dst.delete()) {
-                sleepQuietly();
-                continue;
-            }
-            if (src.renameTo(dst)) return true;
+            // 目标占用（删不掉）或改名失败：窗口内重试
+            if (!(dst.exists() && !dst.delete()) && src.renameTo(dst)) return true;
+            if (System.currentTimeMillis() >= deadline) break;
             sleepQuietly();
         }
         if (src.exists()) {
@@ -237,6 +300,16 @@ public final class PlayerFiles {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
+    }
+
+    /** 主世界的根目录；解析不到时告警并返回 null（删除/迁移/备份三处共用同一条告警） */
+    private File requireWorldRoot() {
+        World world = Bukkit.getWorlds().getFirst();
+        File root = worldRoot(world);
+        if (root == null) {
+            plugin.getLogger().warning(I18n.get("log.player_data_dir_not_found", world.getWorldFolder().getAbsolutePath()));
+        }
+        return root;
     }
 
     /**
@@ -264,6 +337,22 @@ public final class PlayerFiles {
             return new String[]{"players/data", "players/advancements", "players/stats"};
         }
         return new String[]{"playerdata", "advancements", "stats"};
+    }
+
+    /** 一个原版玩家数据文件：所在子目录名 + 扩展名 */
+    private record PlayerDataFile(String dir, String ext) {
+    }
+
+    /**
+     * 三件套清单（player.dat / advancements.json / stats.json）：删除、迁移、备份三者共用，
+     * "哪三个文件"只在这里写一次；子目录名随世界结构变化。
+     */
+    private List<PlayerDataFile> playerDataFiles() {
+        String[] dirs = playerDataDirs();
+        return List.of(
+                new PlayerDataFile(dirs[0], ".dat"),
+                new PlayerDataFile(dirs[1], ".json"),
+                new PlayerDataFile(dirs[2], ".json"));
     }
 
     /**

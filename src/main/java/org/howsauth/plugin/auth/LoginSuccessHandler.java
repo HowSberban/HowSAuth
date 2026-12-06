@@ -53,7 +53,7 @@ final class LoginSuccessHandler {
         sessions.markLoginSession(uuid, ip);
         markLoggedIn(uuid);
         // 正版回退玩家密码登录成功，清除回退标记（下次正版验证成功即自动免密）
-        accounts.clearPremiumFallback(uuid);
+        plugin.accountModes().clearPremiumFallback(uuid);
         onLoginSuccess(player);
         Bukkit.getPluginManager().callEvent(new HSAuthLoginEvent(player));
         // IP 变动提醒：上次登录 IP 存在且与本次不同（首次登录无旧 IP 可比，不提醒）。

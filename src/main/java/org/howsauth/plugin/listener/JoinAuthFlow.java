@@ -66,8 +66,11 @@ final class JoinAuthFlow {
         // 更新活跃时间（有账号即更新，用于不活跃清理；未注册玩家不写库）
         loginFlow.touchActive(player);
 
+        // 上次的原版玩家数据迁移失败且已备份：先于登录提示告知玩家联系管理员（通知只投递一次）
+        plugin.dataMigration().deliverNotice(player);
+
         // 升级目标 UUID 已有账号且尚未选择：保持登录前限制，等待 /upgrade 选择
-        if (accounts.upgradeConflicts().has(player.getUniqueId(), player.getName())) {
+        if (plugin.accountModes().upgradeConflicts().has(player.getUniqueId(), player.getName())) {
             suspend(player, "upgrade.conflict_prompt", true);
             return;
         }

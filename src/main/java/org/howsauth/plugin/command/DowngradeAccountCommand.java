@@ -31,7 +31,7 @@ public final class DowngradeAccountCommand extends PlayerOnlyCommand {
 
         // 取消降级始终可用：不受正版状态与开关限制，仅移除已提交的标记
         if (sub.equalsIgnoreCase("cancel")) {
-            player.sendMessage(I18n.msg(plugin.accounts().cancelDowngrade(premiumUuid)
+            player.sendMessage(I18n.msg(plugin.accountModes().cancelDowngrade(premiumUuid)
                     ? "downgrade.cancelled" : "downgrade.nothing_to_cancel", player));
             return;
         }
@@ -53,11 +53,11 @@ public final class DowngradeAccountCommand extends PlayerOnlyCommand {
 
         // confirm 才真正标记（幂等），无参数或未知参数仅给出提示，避免玩家误操作
         if (sub.equalsIgnoreCase("confirm")) {
-            player.sendMessage(I18n.msg(plugin.accounts().markDowngrade(premiumUuid)
+            player.sendMessage(I18n.msg(plugin.accountModes().markDowngrade(premiumUuid)
                     ? "downgrade.marked_success" : "downgrade.already_pending", player));
             return;
         }
-        player.sendMessage(I18n.msg(plugin.accounts().hasPendingDowngrade(premiumUuid)
+        player.sendMessage(I18n.msg(plugin.accountModes().hasPendingDowngrade(premiumUuid)
                 ? "downgrade.already_pending" : "downgrade.confirm_required", player));
     }
 }

@@ -7,11 +7,13 @@ import com.github.retrooper.packetevents.PacketEvents;
 import org.howsauth.plugin.api.HSAuthApi;
 import org.howsauth.plugin.auth.AuthManager;
 import org.howsauth.plugin.auth.AccountLifecycle;
+import org.howsauth.plugin.auth.AccountModeSwitch;
 import org.howsauth.plugin.auth.FailProtection;
 import org.howsauth.plugin.auth.LoginFlow;
 import org.howsauth.plugin.auth.LogoutLocation;
 import org.howsauth.plugin.auth.SessionStore;
 import org.howsauth.plugin.auth.TwoFactorAuth;
+import org.howsauth.plugin.auth.PlayerDataMigration;
 import org.howsauth.plugin.auth.PlayerFiles;
 import org.howsauth.plugin.command.*;
 import org.howsauth.plugin.config.ConfigManager;
@@ -186,7 +188,7 @@ public class HowSAuth extends JavaPlugin {
         // 未登录行为限制：独立监听器（只依赖配置与登录态，与认证流程无耦合）
         getServer().getPluginManager().registerEvents(
                 new GuestListener(configManager, authManager.sessions(),
-                authManager.accounts().upgradeConflicts()), this);
+                authManager.accountModes().upgradeConflicts()), this);
         // 末影珍珠保管：独立监听器（接管飞行珍珠，登录后按配置返还）
         pendingPearlManager = new PendingPearlManager(this);
         getServer().getPluginManager().registerEvents(pendingPearlManager, this);
@@ -253,14 +255,24 @@ public class HowSAuth extends JavaPlugin {
         return authManager.locations();
     }
 
-    /** 账号生命周期（注册/注销/数据删除/正版标记），AuthManager 拆分后的协作服务 */
+    /** 账号生命周期（注册/注销/数据删除），AuthManager 拆分后的协作服务 */
     public AccountLifecycle accounts() {
         return authManager.accounts();
+    }
+
+    /** 账号登录方式的状态与切换（升级/降级标记、覆盖冲突、正版回退标记） */
+    public AccountModeSwitch accountModes() {
+        return authManager.accountModes();
     }
 
     /** 原版玩家数据文件（.dat/advancements/stats）的删除与迁移 */
     public PlayerFiles playerFiles() {
         return authManager.playerFiles();
+    }
+
+    /** 原版玩家数据迁移的结算（跟踪完成、进服前补做、失败备份与通知） */
+    public PlayerDataMigration dataMigration() {
+        return authManager.dataMigration();
     }
 
     /** 登录/注册编排（密码校验、2FA 转接、登录收尾、密码操作），AuthManager 拆分后的协作服务 */

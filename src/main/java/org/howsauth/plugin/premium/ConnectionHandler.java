@@ -143,8 +143,8 @@ public final class ConnectionHandler extends PacketListenerAbstract {
     @SuppressWarnings("resource")
     private void failAsyncLogin(Channel channel, User user, SessionContext session, String reason) {
         if (session.isUpgradeAttempt()) {
-            plugin.accounts().clearUpgradePending(session.offlineUuid());
-            plugin.accounts().upgradeConflicts().removeFor(session.offlineUuid());
+            plugin.accountModes().clearUpgradePending(session.offlineUuid());
+            plugin.accountModes().upgradeConflicts().removeFor(session.offlineUuid());
         }
         plugin.getLogger().severe(I18n.get("log.premium_async_failed", reason));
         channel.eventLoop().execute(() -> {

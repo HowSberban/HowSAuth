@@ -91,7 +91,7 @@ final class PremiumVerifier {
             if (Debug.on()) {
                 Debug.log("premium", "upgrade failed for %s: reverting to offline", username);
             }
-            plugin.accounts().clearUpgradePending(session.offlineUuid());
+            plugin.accountModes().clearUpgradePending(session.offlineUuid());
         }
         // 正版验证失败回退：数据库正版账号且允许回退时，放行以正版 UUID 进入，
         // 用密码登录（继承正版数据），下次正版验证成功即自动免密。
@@ -101,7 +101,7 @@ final class PremiumVerifier {
             if (Debug.on()) {
                 Debug.log("premium", "fallback login for %s (verification failed, password path)", username);
             }
-            plugin.accounts().markPremiumFallback(premiumData.uuid());
+            plugin.accountModes().markPremiumFallback(premiumData.uuid());
             handler.proceedWithLogin(channel, user, session, premiumData.uuid(), username, premiumData.properties());
             return;
         }
@@ -127,7 +127,7 @@ final class PremiumVerifier {
         if (session.isUpgradeAttempt()) {
             // 目标正版 UUID 已有账号：不自动覆盖，登记冲突等待玩家选择（取消/不覆盖/覆盖）
             if (dataManager.getPlayer(uuid) != null) {
-                plugin.accounts().upgradeConflicts().record(
+                plugin.accountModes().upgradeConflicts().record(
                         new UpgradeConflictService.Confirmation(session.offlineUuid(), uuid,
                                 username, session.ip(), properties));
                 if (Debug.on()) {
@@ -137,8 +137,8 @@ final class PremiumVerifier {
             } else {
                 // 目标不存在：直接迁移离线账号与原版玩家数据
                 dataService.migrateToPremium(session.offlineUuid(), uuid, username, session.ip(), properties);
-                plugin.playerFiles().migrateAsync(session.offlineUuid(), uuid);
-                plugin.accounts().clearUpgradePending(session.offlineUuid());
+                plugin.dataMigration().migrate(session.offlineUuid(), uuid);
+                plugin.accountModes().clearUpgradePending(session.offlineUuid());
                 if (Debug.on()) {
                     Debug.log("premium", "upgrade success for %s: migrated offline account to premium uuid %s",
                             username, Debug.shortId(uuid));
@@ -151,7 +151,7 @@ final class PremiumVerifier {
             if (pending != null && pending.premium()) {
                 // 迁移到正版 UUID 并覆盖目标（新覆盖旧，无例外），随后随迁原版数据文件（离线文件覆盖正版文件）
                 if (dataService.migrateToPremium(pending.uuid(), uuid, username, session.ip(), properties)) {
-                    plugin.playerFiles().migrateAsync(pending.uuid(), uuid);
+                    plugin.dataMigration().migrate(pending.uuid(), uuid);
                 }
             } else {
                 // 首次注册：无密码账户（正版验证即身份凭证，玩家可用 /addpassword 自行设置密码）

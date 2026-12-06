@@ -25,7 +25,7 @@ public final class UpgradeAccountCommand extends PlayerOnlyCommand {
     @Override
     protected void run(Player player, String[] args) {
         UUID uuid = player.getUniqueId();
-        UpgradeConflictService.Confirmation conflict = plugin.accounts().upgradeConflicts()
+        UpgradeConflictService.Confirmation conflict = plugin.accountModes().upgradeConflicts()
                 .find(uuid, player.getName());
         if (!plugin.sessions().isLoggedIn(player) && conflict == null) {
             // 升级冲突阶段的玩家尚未登录，但必须允许其使用 /upgrade 完成选择
@@ -52,7 +52,7 @@ public final class UpgradeAccountCommand extends PlayerOnlyCommand {
                 return;
             }
             // 先记录选择并踢出；实际迁移在 PlayerQuitEvent 收尾时执行
-            plugin.accounts().upgradeConflicts().defer(uuid, conflict.premiumUuid(), choice);
+            plugin.accountModes().upgradeConflicts().defer(uuid, conflict.premiumUuid(), choice);
             player.kick(I18n.msg("upgrade.conflict_kicked", player));
             return;
         }
@@ -72,7 +72,7 @@ public final class UpgradeAccountCommand extends PlayerOnlyCommand {
 
         if (args.length > 0) {
             if (args[0].equalsIgnoreCase("cancel")) {
-                player.sendMessage(I18n.msg(plugin.accounts().cancelUpgrade(uuid)
+                player.sendMessage(I18n.msg(plugin.accountModes().cancelUpgrade(uuid)
                         ? "upgrade.cancelled" : "upgrade.nothing_to_cancel", player));
             } else {
                 player.sendMessage(I18n.msg("upgrade.usage", player));
@@ -81,7 +81,7 @@ public final class UpgradeAccountCommand extends PlayerOnlyCommand {
         }
 
         // 无参数：原有切换语义
-        if (plugin.accounts().toggleUpgrade(uuid)) {
+        if (plugin.accountModes().toggleUpgrade(uuid)) {
             player.sendMessage(I18n.msg("upgrade.marked_success", player));
         } else {
             player.sendMessage(I18n.msg("upgrade.cancelled", player));

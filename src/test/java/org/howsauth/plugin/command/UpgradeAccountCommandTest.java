@@ -47,11 +47,11 @@ class UpgradeAccountCommandTest {
         env.data().createPremiumPlayer(premiumUuid, "Resumer", "203.0.113.81", "[]");
         UpgradeConflictService.Confirmation conflict = new UpgradeConflictService.Confirmation(
                 OfflineUuids.of("Resumer"), premiumUuid, "Resumer", "203.0.113.81", "[]");
-        env.accounts().upgradeConflicts().record(conflict);
+        env.accountModes().upgradeConflicts().record(conflict);
 
         command.cancelConflict(player, conflict);
 
-        assertFalse(env.accounts().upgradeConflicts().has(premiumUuid, "Resumer"),
+        assertFalse(env.accountModes().upgradeConflicts().has(premiumUuid, "Resumer"),
                 "the conflict must be cleared before reconnecting as the offline account");
         assertFalse(env.sessions().isLoggedIn(premiumUuid),
                 "cancel must not log the player in as the target premium account");
