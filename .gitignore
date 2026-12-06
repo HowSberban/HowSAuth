@@ -134,3 +134,6 @@ identifier.sqlite
 pearls/
 pearls.dat
 pearls.dat.migrated
+
+# 工作区记忆目录（本地协作上下文，不入库）
+.workbuddy/
