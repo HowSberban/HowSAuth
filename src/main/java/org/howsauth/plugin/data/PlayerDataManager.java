@@ -20,6 +20,8 @@ public final class PlayerDataManager implements AutoCloseable {
     private final PlayerDataLoader loader;
     // 账号写操作（创建/标记/删除/清理/改密）
     private final PlayerAccountOperations operations;
+    // 原版玩家数据迁移失败的通知（跨重启保留，投递一次后清除）
+    private final MigrationNotices migrationNotices;
     // 脏标记：内存数据已修改但尚未落库的玩家 UUID，由周期任务批量 flush。
     // 测试通过反射读取该字段断言 flush 后收敛，故保留为实例字段。
     @SuppressWarnings("FieldCanBeLocal")
@@ -28,8 +30,9 @@ public final class PlayerDataManager implements AutoCloseable {
     public PlayerDataManager(HowSAuth plugin) {
         this.database = new PlayerDatabase(plugin);
         this.persistence = new PlayerPersistence(plugin, database, cache.players(), dirty);
-        this.loader = new PlayerDataLoader(plugin, database, cache);
-        this.operations = new PlayerAccountOperations(plugin, database, cache, persistence);
+        this.migrationNotices = new MigrationNotices(plugin, database, persistence);
+        this.loader = new PlayerDataLoader(plugin, database, cache, migrationNotices);
+        this.operations = new PlayerAccountOperations(plugin, database, cache, persistence, migrationNotices);
         this.migration = new AccountMigration(plugin, this, database);
         loader.load();
     }
@@ -249,6 +252,26 @@ public final class PlayerDataManager implements AutoCloseable {
 
     public void updatePassword(UUID uuid, String newHash) {
         operations.updatePassword(uuid, newHash);
+    }
+
+    // ===== 原版玩家数据迁移失败的通知 =====
+
+    /**
+     * 记录一条迁移失败通知（备份目录随通知保存，便于与管理员日志对照）。
+     * 内存立即生效，落库经串行写队列立即执行。
+     */
+    public void recordMigrationNotice(UUID uuid, String backupPath) {
+        migrationNotices.record(uuid, backupPath);
+    }
+
+    /** 查询待投递的迁移失败通知（备份目录）；无通知返回 null */
+    public String migrationNotice(UUID uuid) {
+        return migrationNotices.get(uuid);
+    }
+
+    /** 清除通知：加入事件投递后调用，每条通知只投递一次 */
+    public void clearMigrationNotice(UUID uuid) {
+        migrationNotices.clear(uuid);
     }
 
     /** 关闭数据源，释放连接池（确保串行写队列先排空，防止在途写任务打到已关闭的池） */

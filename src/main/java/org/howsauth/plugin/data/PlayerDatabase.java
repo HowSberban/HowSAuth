@@ -15,12 +15,15 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
 /**
- * 数据库连接与表结构层：连接池的建立、{@code players} 表的创建与列迁移，以及全部针对该表的 SQL 语句。
+ * 数据库连接与表结构层：连接池的建立、{@code players} 与 {@code migration_notices} 两张表的创建与列迁移，
+ * 以及全部针对这两张表的 SQL 语句。
  * <p>
  * 本类只负责"怎么读写数据库"，不持有任何内存缓存、脏标记或账号语义——那些属于 {@link PlayerDataManager}
  * 与 {@link AccountMigration}。这样 SQL 语句集中在一处，改表结构时不必在业务代码里翻找。
@@ -32,12 +35,18 @@ final class PlayerDatabase implements AutoCloseable {
 
     /** 表名：运行时由 {@link #initTable()} 创建，静态 SQL 检查解析不到该表 */
     private static final String TABLE = "players";
+    /** 表名：原版玩家数据迁移失败的通知（UUID → 备份目录），每条通知投递一次后删除 */
+    private static final String NOTICES_TABLE = "migration_notices";
 
     @SuppressWarnings("SqlResolve")
     private static final String SQL_DELETE = "DELETE FROM players WHERE uuid = ?";
     @SuppressWarnings("SqlResolve")
     private static final String SQL_SELECT_ALL =
             "SELECT uuid, name, password_hash, ip, last_login, logout_location, premium, properties, game_mode, totp_secret, last_active FROM players";
+    @SuppressWarnings("SqlResolve")
+    private static final String SQL_NOTICES_SELECT = "SELECT uuid, backup_path FROM migration_notices";
+    @SuppressWarnings("SqlResolve")
+    private static final String SQL_NOTICES_DELETE = "DELETE FROM migration_notices WHERE uuid = ?";
 
     /** upsert 语句的列清单与取值占位符（两种方言共用） */
     private static final String UPSERT_COLUMNS =
@@ -75,15 +84,26 @@ final class PlayerDatabase implements AutoCloseable {
                 + "last_active = VALUES(last_active)";
     }
 
+    /** 通知 upsert（同一 UUID 重复失败只保留最新一条）；与玩家 upsert 同理，不用 REPLACE INTO，按方言区分 */
+    @SuppressWarnings("SqlResolve")
+    private static String noticeUpsertSql(boolean mySql) {
+        String base = "INSERT INTO " + NOTICES_TABLE + " (uuid, backup_path, created_at) VALUES (?, ?, ?) ";
+        return mySql
+                ? base + "ON DUPLICATE KEY UPDATE backup_path = VALUES(backup_path), created_at = VALUES(created_at)"
+                : base + "ON CONFLICT(uuid) DO UPDATE SET backup_path = excluded.backup_path, created_at = excluded.created_at";
+    }
+
     private final HowSAuth plugin;
     private final HikariDataSource dataSource;
     // upsert 语句按方言在构造时定稿，之后只读
     private final String sqlUpsert;
+    private final String sqlNoticeUpsert;
 
     PlayerDatabase(HowSAuth plugin) {
         this.plugin = plugin;
         boolean mySql = "mysql".equals(plugin.config().database().type());
         this.sqlUpsert = mySql ? upsertSqlMySql() : upsertSqlSqlite();
+        this.sqlNoticeUpsert = noticeUpsertSql(mySql);
         this.dataSource = openDataSource(plugin);
         initTable();
     }
@@ -166,6 +186,14 @@ final class PlayerDatabase implements AutoCloseable {
             if (Debug.on()) {
                 Debug.log("db", "schema migration: %s add-column steps applied", 6);
             }
+            // 迁移失败通知表（不设外键；账号注销时由删除账号的操作一并清理其通知）
+            stmt.executeUpdate(
+                    "CREATE TABLE IF NOT EXISTS " + NOTICES_TABLE + " (" +
+                    "  uuid VARCHAR(36) PRIMARY KEY," +
+                    "  backup_path TEXT NOT NULL," +
+                    "  created_at BIGINT NOT NULL DEFAULT 0" +
+                    ")"
+            );
         } catch (SQLException e) {
             plugin.getLogger().severe(I18n.get("log.init_table_failed", e.getMessage()));
         }
@@ -232,6 +260,39 @@ final class PlayerDatabase implements AutoCloseable {
     void deleteRow(UUID uuid) throws SQLException {
         try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement(SQL_DELETE)) {
+            ps.setString(1, uuid.toString());
+            ps.executeUpdate();
+        }
+    }
+
+    /** 全量读取迁移失败通知（启动时载入内存）。 */
+    Map<UUID, String> loadMigrationNotices() throws SQLException {
+        Map<UUID, String> loaded = new HashMap<>();
+        try (Connection conn = dataSource.getConnection();
+             Statement stmt = conn.createStatement();
+             ResultSet rs = stmt.executeQuery(SQL_NOTICES_SELECT)) {
+            while (rs.next()) {
+                loaded.put(UUID.fromString(rs.getString("uuid")), rs.getString("backup_path"));
+            }
+        }
+        return loaded;
+    }
+
+    /** 写入或覆盖一条迁移失败通知（自动提交）。 */
+    void upsertMigrationNotice(UUID uuid, String backupPath) throws SQLException {
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sqlNoticeUpsert)) {
+            ps.setString(1, uuid.toString());
+            ps.setString(2, backupPath == null ? "" : backupPath);
+            ps.setLong(3, PlayerDataManager.nowEpochSeconds());
+            ps.executeUpdate();
+        }
+    }
+
+    /** 删除一条迁移失败通知（通知已投递或账号已注销）。 */
+    void deleteMigrationNotice(UUID uuid) throws SQLException {
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(SQL_NOTICES_DELETE)) {
             ps.setString(1, uuid.toString());
             ps.executeUpdate();
         }
