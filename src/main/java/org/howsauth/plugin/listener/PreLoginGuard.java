@@ -11,7 +11,8 @@ import org.howsauth.plugin.auth.SessionStore;
 import org.howsauth.plugin.config.ConfigManager;
 
 /**
- * 连接阶段准入检查：数据库不可用、踢出期、无可用登录方式、刚注销、同 IP 名额超限。
+ * 连接阶段准入检查：数据库不可用、踢出期、无可用登录方式、刚注销、同 IP 名额超限；
+ * 以及原版玩家数据迁移的结算（在途等待、遗留补做、失败备份），在玩家数据被服务端加载之前完成。
  * 从 {@link PlayerListener} 拆出，避免加入/退出/界面逻辑与本组拒绝条件混在一起。
  */
 final class PreLoginGuard {
@@ -98,6 +99,10 @@ final class PreLoginGuard {
                     I18n.msg("register.ip_limit",
                             config.register().maxAccountsPerIp()));
         }
+
+        // 原版玩家数据迁移结算：在途的迁移等它结束，遗留未完成的补做一次；仍失败则备份原数据后放行，
+        // 玩家进入世界后收到提示。必须在服务端加载玩家数据之前完成，故放在连接阶段
+        plugin.dataMigration().settle(uuid);
 
         // 放行玩家异步预载退出位置区块：fire-and-forget，不阻塞、不影响放行判定
         if (event.getLoginResult() == AsyncPlayerPreLoginEvent.Result.ALLOWED) {

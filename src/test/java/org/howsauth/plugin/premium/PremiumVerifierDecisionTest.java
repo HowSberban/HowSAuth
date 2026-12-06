@@ -1,18 +1,23 @@
 package org.howsauth.plugin.premium;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 import com.github.retrooper.packetevents.event.LoginEventScaffold;
 import com.github.retrooper.packetevents.event.LoginEventScaffold.FakeClient;
 import com.github.retrooper.packetevents.protocol.player.User;
 import io.netty.channel.Channel;
+import org.bukkit.Bukkit;
+import org.howsauth.plugin.OfflineUuids;
 import org.howsauth.plugin.support.MockBukkitHarness;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -111,5 +116,37 @@ class PremiumVerifierDecisionTest {
 
         assertEquals(List.of("kick"), handler.calls,
                 "an upgrade attempt that fails verification must still be kicked exactly once");
+    }
+
+    /**
+     * 升级成功且目标 UUID 尚无账号：账号记录迁移后必须随迁原版数据文件。
+     * 这里锁住接线——正版验证路径不再自己搬文件（旧实现丢弃结果，失败时无人知晓），
+     * 而是交给迁移结算跟踪；进服前由结算等它落地（PreLoginGuard 里就是这一步）。
+     */
+    @Test
+    void upgradeWithoutConflictMigratesTheVanillaDataFiles() throws Exception {
+        String username = "UpgradeSuccess";
+        UUID offlineUuid = OfflineUuids.of(username);
+        UUID premiumUuid = UUID.randomUUID();
+        env.data().createPlayer(offlineUuid, "offline-hash", "203.0.113.22");
+        Path playerData = Files.createDirectories(
+                Bukkit.getWorlds().getFirst().getWorldFolder().toPath().resolve("playerdata"));
+        Files.writeString(playerData.resolve(offlineUuid + ".dat"), "dat");
+
+        FakeClient client = LoginEventScaffold.newClient(username);
+        SessionContext session = new SessionContext();
+        session.username(username);
+        session.ip("203.0.113.22");
+        session.upgradeAttempt(true);
+        session.offlineUuid(offlineUuid);
+
+        LoginEventScaffold.invokePrivate(verifier, "handleVerified",
+                new Class<?>[]{Channel.class, User.class, SessionContext.class, String.class, UUID.class, String.class},
+                client.channel(), client.user(), session, username, premiumUuid, "[]");
+        env.auth().dataMigration().settle(premiumUuid);
+
+        assertEquals("dat", Files.readString(playerData.resolve(premiumUuid + ".dat")),
+                "the vanilla data file must follow the account to the premium uuid");
+        assertFalse(Files.exists(playerData.resolve(offlineUuid + ".dat")));
     }
 }
