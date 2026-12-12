@@ -219,7 +219,7 @@ public final class AccountLifecycle {
         twoFactor.clearSession(uuid);
         modes.purge(uuid);
         // 该账号若仍有未完成的原版数据迁移：标记一并丢弃，同名重新注册得到同一 UUID 时不被旧数据覆盖
-        plugin.dataMigration().abandon(uuid);
+        plugin.dataHandoff().cancel(uuid);
     }
 
     /** 按 account.real-delete 决定是否删除原版玩家数据；在线玩家延到退出事件（避免文件锁冲突） */

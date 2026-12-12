@@ -137,7 +137,7 @@ final class PremiumVerifier {
             } else {
                 // 目标不存在：直接迁移离线账号与原版玩家数据
                 dataService.migrateToPremium(session.offlineUuid(), uuid, username, session.ip(), properties);
-                plugin.dataMigration().migrate(session.offlineUuid(), uuid);
+                plugin.dataHandoff().enqueue(session.offlineUuid(), uuid);
                 plugin.accountModes().clearUpgradePending(session.offlineUuid());
                 if (Debug.on()) {
                     Debug.log("premium", "upgrade success for %s: migrated offline account to premium uuid %s",
@@ -151,7 +151,7 @@ final class PremiumVerifier {
             if (pending != null && pending.premium()) {
                 // 迁移到正版 UUID 并覆盖目标（新覆盖旧，无例外），随后随迁原版数据文件（离线文件覆盖正版文件）
                 if (dataService.migrateToPremium(pending.uuid(), uuid, username, session.ip(), properties)) {
-                    plugin.dataMigration().migrate(pending.uuid(), uuid);
+                    plugin.dataHandoff().enqueue(pending.uuid(), uuid);
                 }
             } else {
                 // 首次注册：无密码账户（正版验证即身份凭证，玩家可用 /addpassword 自行设置密码）

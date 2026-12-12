@@ -496,7 +496,8 @@ class PreJoinAuthListenerConfigureTest {
 
         assertTrue(conn.disconnects.isEmpty(), "a stuck file migration must not disconnect the player any more");
         assertNotNull(env.data().getPlayer(premiumUuid), "the premium record must exist after the overwrite");
-        assertNotNull(env.data().migrationNotice(premiumUuid), "the player must be told to contact an administrator");
+        assertNotNull(env.data().moves().noticeBackupPath(premiumUuid),
+                "the player must be told to contact an administrator");
     }
 
     /** “不覆盖”：删离线记录、保留正版号数据，同样直接放行，无需断线 */

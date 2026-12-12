@@ -67,7 +67,7 @@ final class JoinAuthFlow {
         loginFlow.touchActive(player);
 
         // 上次的原版玩家数据迁移失败且已备份：先于登录提示告知玩家联系管理员（通知只投递一次）
-        plugin.dataMigration().deliverNotice(player);
+        plugin.dataHandoff().deliverNotice(player);
 
         // 升级目标 UUID 已有账号且尚未选择：保持登录前限制，等待 /upgrade 选择
         if (plugin.accountModes().upgradeConflicts().has(player.getUniqueId(), player.getName())) {

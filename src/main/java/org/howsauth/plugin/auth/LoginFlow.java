@@ -173,13 +173,13 @@ public final class LoginFlow {
      * <p>
      * Pre-join Dialog 的“覆盖”分支用本方法：玩家不断线直接进服，.dat 迁移必须先于
      * 服务端加载该 UUID 的玩家数据完成，否则进服后的自动保存会覆盖迁移结果（背包/成就丢失）。
-     * 等待与失败处理全部交给 {@link PlayerDataMigration#settle}：在途迁移等它结束，遗留的补做一次，
-     * 仍失败则备份原数据并登记通知——玩家照常进入世界，进服后收到提示。
+     * 结算与失败处理全部交给 {@link PlayerDataHandoff#settleBeforeWorldLoad}：文件就位即放行；
+     * 搬不动则备份原数据并登记通知——玩家照常进入世界，进服后收到提示。
      * @return true 账号记录迁移已应用（文件迁移的结果由结算负责）；false 账号记录迁移未应用（调用方应断连兜底）
      */
     public boolean resolveUpgradeConflictAwaitingData(UUID premiumUuid, UpgradeConflictService.Choice choice) {
         if (!applyUpgradeChoice(premiumUuid, choice)) return false;
-        plugin.dataMigration().settle(premiumUuid);
+        plugin.dataHandoff().settleBeforeWorldLoad(premiumUuid);
         return true;
     }
 
@@ -203,7 +203,7 @@ public final class LoginFlow {
     }
 
     /**
-     * 应用升级选择；“覆盖”时随即启动原版数据文件迁移（由 {@link PlayerDataMigration} 跟踪与结算）。
+     * 应用升级选择；“覆盖”时随即入队原版数据文件交接（由 {@link PlayerDataHandoff} 跟踪与结算）。
      * @return true 账号记录迁移已应用；false 冲突不存在或账号记录迁移失败
      */
     private boolean applyUpgradeChoice(UUID premiumUuid, UpgradeConflictService.Choice choice) {
@@ -231,7 +231,7 @@ public final class LoginFlow {
                             "upgrade overwrite failed for " + conflict.username()));
                     return false;
                 }
-                plugin.dataMigration().migrate(conflict.offlineUuid(), conflict.premiumUuid());
+                plugin.dataHandoff().enqueue(conflict.offlineUuid(), conflict.premiumUuid());
                 return true;
             }
             default -> {

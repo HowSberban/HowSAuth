@@ -51,7 +51,7 @@ public final class AuthManager {
     private final TwoFactorAuth twoFactor;
     private final LogoutLocation locations;
     private final PlayerFiles playerFiles;
-    private final PlayerDataMigration dataMigration;
+    private final PlayerDataHandoff dataHandoff;
     private final AccountModeSwitch accountModes;
     private final AccountLifecycle accounts;
     private final LoginFlow loginFlow;
@@ -67,7 +67,7 @@ public final class AuthManager {
         this.twoFactor = new TwoFactorAuth(dataManager, configManager, failProtection, events);
         this.locations = new LogoutLocation(plugin, dataManager, configManager, sessions);
         this.playerFiles = new PlayerFiles(plugin, configManager, sessions);
-        this.dataMigration = new PlayerDataMigration(plugin, playerFiles, dataManager);
+        this.dataHandoff = new PlayerDataHandoff(plugin, playerFiles, dataManager);
         this.accountModes = new AccountModeSwitch(plugin, dataManager, configManager);
         this.accounts = new AccountLifecycle(plugin, dataManager, configManager, events, sessions,
                 failProtection, twoFactor, playerFiles, accountModes, this::cleanupExpiredStates);
@@ -127,11 +127,11 @@ public final class AuthManager {
     }
 
     /**
-     * 原版玩家数据迁移的结算：跟踪迁移是否完成、进服前补做、失败时备份并记录通知。
-     * 搬文件本身在 {@link PlayerFiles}；账号升降级触发迁移时使用本服务而非直接调用 PlayerFiles。
+     * 原版玩家数据交接：账号记录迁移后入队，玩家进服前结算（文件就位 / 备份+通知 / 基础设施标记）。
+     * 搬文件本身在 {@link PlayerFiles}；账号升降级触发交接时使用本服务而非直接调用 PlayerFiles。
      */
-    public PlayerDataMigration dataMigration() {
-        return dataMigration;
+    public PlayerDataHandoff dataHandoff() {
+        return dataHandoff;
     }
 
     /**
@@ -193,6 +193,8 @@ public final class AuthManager {
                 + " pendingDatDelete=" + sessions.pendingDatDeleteCount() + " failedAttempts=" + failProtection.failureCount());
         lines.add("  pending markers: invulnerable=" + sessions.invulnerablePendingCount()
                 + " spectator=" + sessions.spectatorPendingCount() + " loginTimeout=" + sessions.loginTimeoutStartedCount());
+        lines.add("  data handoff: pending=" + dataHandoff.pendingCount()
+                + " failed=" + dataHandoff.failedCount());
         for (Player player : Bukkit.getOnlinePlayers()) {
             UUID uuid = player.getUniqueId();
             lines.add("  " + player.getName() + "(" + Debug.shortId(uuid) + ")"

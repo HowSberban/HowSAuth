@@ -12,7 +12,7 @@ import java.util.stream.Stream;
 
 /**
  * 原版玩家数据文件夹具：在测试的世界目录与插件数据目录下准备
- * {@code playerdata}/{@code advancements}/{@code stats} 三件套、待迁移标记与失败备份目录。
+ * {@code playerdata}/{@code advancements}/{@code stats} 三件套与失败备份目录。
  * <p>
  * 迁移相关用例都要造同样的目录结构、写同样三个文件、堵住目标路径，重复部分集中在这里，
  * 用例只保留与被测行为相关的准备与断言。
@@ -25,7 +25,6 @@ public final class VanillaFiles {
     private final Path playerData;
     private final Path advancements;
     private final Path stats;
-    private final Path markerDir;
     private final Path backupRoot;
 
     public VanillaFiles(MockBukkitHarness env) throws IOException {
@@ -35,7 +34,6 @@ public final class VanillaFiles {
         this.playerData = Files.createDirectories(worldRoot.resolve(dirs[0]));
         this.advancements = Files.createDirectories(worldRoot.resolve(dirs[1]));
         this.stats = Files.createDirectories(worldRoot.resolve(dirs[2]));
-        this.markerDir = new File(env.plugin().getDataFolder(), "pending-migrations").toPath();
         this.backupRoot = new File(env.plugin().getDataFolder(), "failed-migrations").toPath();
     }
 
@@ -44,17 +42,6 @@ public final class VanillaFiles {
         Files.writeString(dat(uuid), "dat");
         Files.writeString(advancements(uuid), "adv");
         Files.writeString(stats(uuid), "stats");
-    }
-
-    /** 模拟"账号记录已迁移、文件搬运尚未执行"：只写标记，内容为来源 UUID */
-    public void writeMarker(UUID from, UUID to) throws IOException {
-        writeMarker(to, from.toString());
-    }
-
-    /** 写入指定内容的标记（构造损坏内容等边界场景） */
-    public void writeMarker(UUID to, String content) throws IOException {
-        Files.createDirectories(markerDir);
-        Files.writeString(marker(to), content);
     }
 
     /** 把目标 .dat 做成非空目录：删不掉也覆盖不了，三个平台行为一致 */
@@ -80,14 +67,6 @@ public final class VanillaFiles {
 
     public Path stats(UUID uuid) {
         return stats.resolve(uuid + ".json");
-    }
-
-    public Path marker(UUID to) {
-        return markerDir.resolve(to.toString());
-    }
-
-    public boolean hasMarker(UUID to) {
-        return Files.exists(marker(to));
     }
 
     public Path backupRoot() {

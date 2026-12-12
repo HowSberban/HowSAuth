@@ -15,7 +15,7 @@ import java.nio.file.Path;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Minecraft 原版玩家数据文件（player.dat / advancements / stats）的删除与 UUID 迁移。
@@ -24,9 +24,9 @@ import java.util.concurrent.CompletableFuture;
  * 故此从 {@link AccountLifecycle} 独立出来：账号逻辑的改动不牵连文件路径处理，
  * 世界目录结构（26.1+ 的 players/ 布局）也只在此处感知。
  * <p>
- * <b>线程契约</b>：删除与迁移的公开入口自行把文件 IO 与重试 sleep 调度到异步调度器，调用方不会被阻塞；
- * 供进服前结算使用的 {@code migrateOnce} / {@code backupOriginals} 则是阻塞式的同步方法，
- * 由 {@link PlayerDataMigration} 保证只在异步线程上调用。
+ * <b>线程契约</b>：删除入口自行把文件 IO 与重试 sleep 调度到异步调度器，调用方不会被阻塞；
+ * 迁移入口 {@link #movePlayerData} 与 {@link #backupOriginals} 是阻塞式的同步方法，
+ * 由 {@link PlayerDataHandoff} 保证只在连接阶段（异步）线程上调用。
  */
 public final class PlayerFiles {
 
@@ -37,18 +37,16 @@ public final class PlayerFiles {
     private static final long DELETE_RETRY_DELAY_MS = 300L;
     /** 重试总时长上限（毫秒）：超过即放弃并告警 */
     private static final long DELETE_RETRY_WINDOW_MS = 5000L;
-    // UUID 迁移重试窗口：与 real-unreg 的 5 秒等待一致，覆盖退出保存/文件锁释放
-    private static final long MIGRATE_RETRY_WINDOW_MS = DELETE_RETRY_WINDOW_MS;
+    // UUID 迁移的重试间隔：等待文件锁释放（重试总预算由调用方给出）
     private static final long MIGRATE_RETRY_MS = 200L;
+    // 迁移临时文件后缀：复制完成后原子替换目标，崩溃残留可被下次覆盖
+    private static final String TEMP_SUFFIX = ".migrating";
 
     private final HowSAuth plugin;
     private final ConfigManager configManager;
     private final SessionStore sessions;
     // 缓存世界结构类型：26.1+ 采用新结构（players/data + dimensions/minecraft/overworld）
     private final boolean newWorldStructure;
-    // 迁移失败后的重试窗口（毫秒）：生产恒为 MIGRATE_RETRY_WINDOW_MS；测试可缩短，让失败分支不必空等 5 秒。
-    // volatile：测试在构造后注入，而读发生在异步调度线程上
-    private volatile long migrateRetryWindowMs = MIGRATE_RETRY_WINDOW_MS;
 
     PlayerFiles(HowSAuth plugin, ConfigManager configManager, SessionStore sessions) {
         this.plugin = plugin;
@@ -160,66 +158,85 @@ public final class PlayerFiles {
         return ok;
     }
 
-    /**
-     * 将原 UUID 下的原版玩家数据（player.dat、advancements、stats）迁移到新 UUID。
-     * 升级/降级后 UUID 变化，若不迁移这些文件，玩家的背包/成就/统计会丢失。
-     * 异步执行文件重命名（阻塞文件 IO 与重试 sleep，调用方无需关心线程）。
-     *
-     * @return 迁移任务完成信号：三个文件全部就位（含"目录不存在/文件不存在"这类无需迁移的跳过）时正常完成，
-     *         任一文件在 {@link #migrateRetryWindowMs} 内仍无法就位时异常完成。调用方可等待它，确保玩家进服前文件已就位。
-     */
-    public CompletableFuture<Void> migrateAsync(UUID fromUuid, UUID toUuid) {
-        CompletableFuture<Void> completion = new CompletableFuture<>();
-        try {
-            Bukkit.getAsyncScheduler().runNow(plugin, task -> {
-                try {
-                    if (migrateFiles(fromUuid, toUuid, migrateRetryWindowMs)) {
-                        completion.complete(null);
-                    } else {
-                        completion.completeExceptionally(new IllegalStateException(
-                                "player data file migration failed: " + fromUuid + " -> " + toUuid));
-                    }
-                } catch (RuntimeException e) {
-                    // 逐文件失败已在内部告警；这里只把未预期异常交给等待方
-                    completion.completeExceptionally(e);
-                }
-            });
-        } catch (RuntimeException e) {
-            // 调度器拒绝任务（插件正在禁用等）：不能让等待方永远等不到结果
-            completion.completeExceptionally(e);
+    /** 一次搬移的结论 */
+    public enum MoveStatus {
+        /** 三个文件全部就位（含无需搬移的跳过） */
+        DONE,
+        /** 有文件在重试窗口内仍无法就位（多为被占用）：应备份并转终态 */
+        FAILED,
+        /** 基础设施问题（世界根目录解析不到）：可重试，不备份也不通知玩家 */
+        BLOCKED
+    }
+
+    /** 搬移结论与原因（原因用于日志/管理排查） */
+    public record MoveResult(MoveStatus status, String detail) {
+        static MoveResult done() {
+            return new MoveResult(MoveStatus.DONE, "");
         }
-        return completion;
+
+        static MoveResult failed(String detail) {
+            return new MoveResult(MoveStatus.FAILED, detail);
+        }
+
+        static MoveResult blocked(String detail) {
+            return new MoveResult(MoveStatus.BLOCKED, detail);
+        }
+    }
+
+    /** 备份结果：目录与实际成功复制的文件数（0 表示没有可备份的文件） */
+    public record BackupResult(java.nio.file.Path directory, int copied) {
     }
 
     /**
-     * 同步补做一次迁移，失败不等待重试。
+     * 将原 UUID 下的原版玩家数据（.dat / advancements / stats）幂等搬移到新 UUID。
      * <p>
-     * 供玩家进服前结算遗留迁移时调用：此时服务端尚未加载该玩家的数据，不存在"退出保存占用文件"的竞争，
-     * 一次不成功基本是文件被外部程序锁住，等几秒也无济于事，直接交由调用方按失败处理。
-     * <b>会阻塞调用线程（毫秒级）</b>，只允许从异步线程调用。
+     * 逐个文件执行"复制到临时文件 → 原子替换目标 → 删除源"：源文件在目标就位之前始终保留，
+     * 任意时刻中断都不会丢数据；重复执行结果一致。整体重试预算由调用方给出（进服结算通常很短）。
+     * <b>会阻塞调用线程</b>（文件 IO 与重试 sleep），只允许在异步线程调用。
      *
-     * @return true 表示三个文件全部就位（含无需迁移的跳过）；false 表示仍有文件留在原 UUID 下
+     * @param retryWindowMs 三个文件共享的重试总预算（毫秒）；0 表示每个文件只尝试一次
      */
-    public boolean migrateOnce(UUID fromUuid, UUID toUuid) {
-        return migrateFiles(fromUuid, toUuid, 0L);
-    }
-
-    /** 迁移三件套（.dat / advancements / stats）；只在异步线程执行 */
-    private boolean migrateFiles(UUID fromUuid, UUID toUuid, long retryWindowMs) {
+    public MoveResult movePlayerData(UUID fromUuid, UUID toUuid, long retryWindowMs) {
         File worldRoot = requireWorldRoot();
-        if (worldRoot == null) return false;
-        List<PlayerDataFile> files = playerDataFiles();
-        File dataDir = new File(worldRoot, files.getFirst().dir());
-        // 期望的玩家数据目录不存在：多为版本判定与实际世界结构不符，迁移会静默跳过，显式告警
-        if (!dataDir.isDirectory()) {
-            plugin.getLogger().warning(I18n.get("log.player_data_dir_missing", dataDir.getAbsolutePath()));
+        if (worldRoot == null) {
+            return MoveResult.blocked("world root unresolved");
         }
-        boolean ok = true;
-        // 不用短路：一个文件失败时仍尝试其余文件，最后统一报告失败
-        for (PlayerDataFile file : files) {
-            ok &= renamePlayerFile(new File(worldRoot, file.dir()), fromUuid, toUuid, file.ext(), retryWindowMs);
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(0L, retryWindowMs));
+        // 一个文件失败时仍尝试其余文件：失败后要备份的是"还没搬走的部分"，少搬一个就多留一份数据在原地
+        String failure = null;
+        for (PlayerDataFile file : playerDataFiles()) {
+            File dir = new File(worldRoot, file.dir());
+            if (!dir.isDirectory()) continue; // 目录不存在：该文件无需搬移
+            File src = new File(dir, fromUuid + file.ext());
+            if (!src.isFile()) continue;      // 已搬完或本来就没有
+            File dst = new File(dir, toUuid + file.ext());
+            // 崩溃残留的临时文件：直接覆盖
+            File tmp = new File(dir, toUuid + file.ext() + TEMP_SUFFIX);
+            while (true) {
+                try {
+                    java.nio.file.Files.copy(src.toPath(), tmp.toPath(),
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    java.nio.file.Files.move(tmp.toPath(), dst.toPath(),
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    if (!src.delete() && src.exists()) {
+                        // 目标已就位；源删不掉只留下重复副本，不影响玩家数据
+                        plugin.getLogger().warning(I18n.get("log.migrate_source_delete_failed", src.getAbsolutePath()));
+                    }
+                    break;
+                } catch (IOException e) {
+                    if (System.nanoTime() >= deadline || Thread.currentThread().isInterrupted()) {
+                        deleteQuietly(tmp);
+                        plugin.getLogger().warning(I18n.get("log.migrate_failed", src.getAbsolutePath()));
+                        if (failure == null) {
+                            failure = file.dir() + "/" + src.getName() + ": " + e.getMessage();
+                        }
+                        break;
+                    }
+                    sleepQuietly();
+                }
+            }
         }
-        return ok;
+        return failure == null ? MoveResult.done() : MoveResult.failed(failure);
     }
 
     /**
@@ -229,12 +246,13 @@ public final class PlayerFiles {
      * 单个文件复制失败只告警并继续其余文件。
      * <b>会阻塞调用线程</b>，只允许从异步线程调用。
      *
-     * @return 备份目录；世界根目录不存在或没有任何原文件可备份时返回 null
+     * @return 备份结果；世界根目录不存在、或一个文件都没能复制成功时返回 null（不产生空备份目录）
      */
-    public File backupOriginals(UUID fromUuid, UUID toUuid) {
+    public BackupResult backupOriginals(UUID fromUuid, UUID toUuid) {
         File worldRoot = requireWorldRoot();
         if (worldRoot == null) return null;
         Path backupDir = null;
+        int copied = 0;
         for (PlayerDataFile file : playerDataFiles()) {
             File src = new File(new File(worldRoot, file.dir()), fromUuid + file.ext());
             if (!src.isFile()) continue;
@@ -247,14 +265,20 @@ public final class PlayerFiles {
                 Path target = backupDir.resolve(file.dir()).resolve(src.getName());
                 Files.createDirectories(target.getParent());
                 Files.copy(src.toPath(), target);
+                copied++;
             } catch (IOException e) {
                 plugin.getLogger().warning(I18n.get("log.migrate_backup_file_failed",
                         src.getAbsolutePath(), e.getMessage()));
             }
         }
         if (backupDir == null) return null;
+        if (copied == 0) {
+            // 一个文件都没复制成功：不留空目录，也不谎报"已备份"
+            deleteDirectoryQuietly(backupDir);
+            return null;
+        }
         writeBackupInfo(backupDir, fromUuid, toUuid);
-        return backupDir.toFile();
+        return new BackupResult(backupDir, copied);
     }
 
     /** 写入备份说明（来源/目标 UUID 与时间），便于管理员日后对照恢复 */
@@ -268,30 +292,28 @@ public final class PlayerFiles {
         }
     }
 
-    /**
-     * 将玩家文件 &lt;from&gt;.&lt;ext&gt; 重命名为 &lt;to&gt;.&lt;ext&gt;（目标已存在则先删除旧目标）。
-     * 退出保存可能短暂占用目标文件，因此失败后在重试窗口内重试；窗口耗尽仍失败才告警。
-     *
-     * @param retryWindowMs 首次失败后的重试窗口（毫秒），每 {@link #MIGRATE_RETRY_MS} 重试一次；0 表示只尝试一次
-     */
-    private boolean renamePlayerFile(File dir, UUID from, UUID to, String ext, long retryWindowMs) {
-        if (!dir.isDirectory()) return true;
-        File src = new File(dir, from + ext);
-        if (!src.exists()) return true;
-        File dst = new File(dir, to + ext);
-        long deadline = System.currentTimeMillis() + retryWindowMs;
-        while (true) {
-            if (!src.exists()) return true;
-            // 目标占用（删不掉）或改名失败：窗口内重试
-            if (!(dst.exists() && !dst.delete()) && src.renameTo(dst)) return true;
-            if (System.currentTimeMillis() >= deadline) break;
-            sleepQuietly();
+    /** 删除残留的临时文件（失败路径清理；删不掉也不影响结论） */
+    private static void deleteQuietly(File file) {
+        try {
+            java.nio.file.Files.deleteIfExists(file.toPath());
+        } catch (IOException ignored) {
+            // 残留临时文件下次会被覆盖
         }
-        if (src.exists()) {
-            plugin.getLogger().warning(I18n.get("log.migrate_failed", src.getAbsolutePath()));
-            return false;
+    }
+
+    /** 删除一个（可能含部分文件的）备份目录 */
+    private static void deleteDirectoryQuietly(Path dir) {
+        try (var walk = java.nio.file.Files.walk(dir)) {
+            walk.sorted(java.util.Comparator.reverseOrder()).forEach(path -> {
+                try {
+                    java.nio.file.Files.deleteIfExists(path);
+                } catch (IOException ignored) {
+                    // 尽力而为
+                }
+            });
+        } catch (IOException ignored) {
+            // 尽力而为
         }
-        return true;
     }
 
     private static void sleepQuietly() {

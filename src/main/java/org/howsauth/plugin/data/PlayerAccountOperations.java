@@ -21,18 +21,15 @@ final class PlayerAccountOperations {
     private final PlayerDatabase database;
     private final PlayerCache cache;
     private final PlayerPersistence persistence;
-    // 迁移失败通知：注销账号时一并清除
-    private final MigrationNotices migrationNotices;
     // IP 注册名额锁：同 IP 计数与建号须在同一临界区内完成，防止并发注册同时通过检查突破上限
     private final Object ipLimitLock = new Object();
 
     PlayerAccountOperations(HowSAuth plugin, PlayerDatabase database, PlayerCache cache,
-                            PlayerPersistence persistence, MigrationNotices migrationNotices) {
+                            PlayerPersistence persistence) {
         this.plugin = plugin;
         this.database = database;
         this.cache = cache;
         this.persistence = persistence;
-        this.migrationNotices = migrationNotices;
     }
 
     void createPlayer(UUID uuid, String passwordHash, String ip) {
@@ -106,10 +103,6 @@ final class PlayerAccountOperations {
         }
         // 清理落库相关状态：账号已删除，脏标记与重试计数不再有意义（防止残留）
         persistence.forget(uuid);
-        // 账号的迁移失败通知一并清除：同名重新注册得到同一 UUID 时不该收到上一任账号的提示
-        if (migrationNotices.get(uuid) != null) {
-            migrationNotices.clear(uuid);
-        }
         // 删除经串行写队列执行：内存已先移除，排在前面的在途 upsert 会因执行时复检被跳过
         persistence.submitWrite(() -> {
             try {

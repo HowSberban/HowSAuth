@@ -13,7 +13,7 @@ import org.howsauth.plugin.auth.LoginFlow;
 import org.howsauth.plugin.auth.LogoutLocation;
 import org.howsauth.plugin.auth.SessionStore;
 import org.howsauth.plugin.auth.TwoFactorAuth;
-import org.howsauth.plugin.auth.PlayerDataMigration;
+import org.howsauth.plugin.auth.PlayerDataHandoff;
 import org.howsauth.plugin.auth.PlayerFiles;
 import org.howsauth.plugin.command.*;
 import org.howsauth.plugin.config.ConfigManager;
@@ -270,9 +270,9 @@ public class HowSAuth extends JavaPlugin {
         return authManager.playerFiles();
     }
 
-    /** 原版玩家数据迁移的结算（跟踪完成、进服前补做、失败备份与通知） */
-    public PlayerDataMigration dataMigration() {
-        return authManager.dataMigration();
+    /** 原版玩家数据交接（账号迁移后入队、进服前结算、失败备份与通知） */
+    public PlayerDataHandoff dataHandoff() {
+        return authManager.dataHandoff();
     }
 
     /** 登录/注册编排（密码校验、2FA 转接、登录收尾、密码操作），AuthManager 拆分后的协作服务 */

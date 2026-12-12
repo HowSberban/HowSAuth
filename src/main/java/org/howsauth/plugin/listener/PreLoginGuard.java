@@ -100,12 +100,11 @@ final class PreLoginGuard {
                             config.register().maxAccountsPerIp()));
         }
 
-        // 原版玩家数据迁移结算：在途的迁移等它结束，遗留未完成的补做一次；仍失败则备份原数据后放行，
-        // 玩家进入世界后收到提示。必须在服务端加载玩家数据之前完成，故放在连接阶段
-        plugin.dataMigration().settle(uuid);
-
-        // 放行玩家异步预载退出位置区块：fire-and-forget，不阻塞、不影响放行判定
+        // 唯一同步屏障：原版玩家数据交接必须在服务端加载玩家数据之前结算。
+        // 失败也不拒绝进入（备份 + 一次通知后放行），否则一次文件锁冲突会把玩家挡在门外
         if (event.getLoginResult() == AsyncPlayerPreLoginEvent.Result.ALLOWED) {
+            plugin.dataHandoff().settleBeforeWorldLoad(uuid);
+            // 放行玩家异步预载退出位置区块：fire-and-forget，不阻塞、不影响放行判定
             locations.preloadChunk(uuid);
         }
     }

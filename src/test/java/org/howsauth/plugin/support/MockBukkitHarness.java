@@ -18,7 +18,6 @@ import org.howsauth.plugin.auth.AuthManager;
 import org.howsauth.plugin.auth.LoginFlow;
 import org.howsauth.plugin.auth.AccountLifecycle;
 import org.howsauth.plugin.auth.AccountModeSwitch;
-import org.howsauth.plugin.auth.PlayerFiles;
 import org.howsauth.plugin.auth.AuthManager.LoginResult;
 import org.howsauth.plugin.auth.FailProtection;
 import org.howsauth.plugin.auth.LogoutLocation;
@@ -296,11 +295,11 @@ public final class MockBukkitHarness implements AutoCloseable {
     }
 
     /**
-     * 调整原版数据迁移的重试窗口（生产值 5 秒）：失败分支的用例不必空等，
+     * 调整原版数据交接的结算重试预算（生产值 1.5 秒）：失败分支的用例不必空等，
      * 只影响重试次数，失败结论不变。
      */
     public void migrationRetryWindow(long millis) {
-        inject(PlayerFiles.class, "migrateRetryWindowMs", auth.playerFiles(), millis);
+        inject(org.howsauth.plugin.auth.PlayerDataHandoff.class, "settleWindowMs", auth.dataHandoff(), millis);
     }
 
     @Override

@@ -143,7 +143,7 @@ class PremiumVerifierDecisionTest {
         LoginEventScaffold.invokePrivate(verifier, "handleVerified",
                 new Class<?>[]{Channel.class, User.class, SessionContext.class, String.class, UUID.class, String.class},
                 client.channel(), client.user(), session, username, premiumUuid, "[]");
-        env.auth().dataMigration().settle(premiumUuid);
+        env.auth().dataHandoff().settleBeforeWorldLoad(premiumUuid);
 
         assertEquals("dat", Files.readString(playerData.resolve(premiumUuid + ".dat")),
                 "the vanilla data file must follow the account to the premium uuid");

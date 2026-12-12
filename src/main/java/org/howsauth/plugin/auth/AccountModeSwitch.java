@@ -19,7 +19,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * 分开后两者各自的变更理由与测试面不再纠缠。
  * <p>
  * <b>线程契约</b>：状态为并发 Set/Map，可从任意线程读写；{@link #executeDowngrade} 只启动原版
- * 数据文件迁移（由 {@link PlayerDataMigration} 跟踪与结算），不在此等待文件 IO。
+ * 数据文件交接（由 {@link PlayerDataHandoff} 跟踪与结算），不在此等待文件 IO。
  */
 public final class AccountModeSwitch {
 
@@ -98,7 +98,7 @@ public final class AccountModeSwitch {
      */
     public void executeDowngrade(UUID premiumUuid, UUID offlineUuid, String name) {
         if (!dataManager.migrateToOffline(premiumUuid, offlineUuid)) return;
-        plugin.dataMigration().migrate(premiumUuid, offlineUuid);
+        plugin.dataHandoff().enqueue(premiumUuid, offlineUuid);
         pendingDowngrade.remove(premiumUuid);
         premiumFallback.remove(premiumUuid);
         plugin.getLogger().info(I18n.get("log.downgrade_migrated", name));
