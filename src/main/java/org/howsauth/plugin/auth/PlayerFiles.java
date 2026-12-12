@@ -178,8 +178,8 @@ public final class PlayerFiles {
             return new MoveResult(MoveStatus.FAILED, detail);
         }
 
-        static MoveResult blocked(String detail) {
-            return new MoveResult(MoveStatus.BLOCKED, detail);
+        static MoveResult blocked() {
+            return new MoveResult(MoveStatus.BLOCKED, "world root unresolved");
         }
     }
 
@@ -199,7 +199,7 @@ public final class PlayerFiles {
     public MoveResult movePlayerData(UUID fromUuid, UUID toUuid, long retryWindowMs) {
         File worldRoot = requireWorldRoot();
         if (worldRoot == null) {
-            return MoveResult.blocked("world root unresolved");
+            return MoveResult.blocked();
         }
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(0L, retryWindowMs));
         // 一个文件失败时仍尝试其余文件：失败后要备份的是"还没搬走的部分"，少搬一个就多留一份数据在原地

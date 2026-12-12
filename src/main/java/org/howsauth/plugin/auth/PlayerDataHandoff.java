@@ -46,7 +46,7 @@ public final class PlayerDataHandoff {
     private final HowSAuth plugin;
     private final PlayerFiles files;
     private final PlayerDataManager data;
-    // 测试可调短；生产默认 DEFAULT_SETTLE_WINDOW_MS
+    // 生产只读、默认 DEFAULT_SETTLE_WINDOW_MS；测试通过反射注入改短
     private volatile long settleWindowMs = DEFAULT_SETTLE_WINDOW_MS;
     // 连续基础设施失败计数（用于告警限流；成功一次即清零）
     private final AtomicInteger infraFailures = new AtomicInteger();

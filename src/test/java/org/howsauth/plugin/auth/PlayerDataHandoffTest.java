@@ -203,7 +203,7 @@ class PlayerDataHandoffTest {
     }
 
     @Test
-    void unregisteringTheAccountCancelsTheJob() throws Exception {
+    void unregisteringTheAccountCancelsTheJob() {
         env.data().createPlayer(to, "hash", "203.0.113.32");
         handoff.enqueue(from, to);
 
@@ -215,7 +215,7 @@ class PlayerDataHandoffTest {
     }
 
     @Test
-    void cancelDropsTheJob() throws Exception {
+    void cancelDropsTheJob() {
         handoff.enqueue(from, to);
 
         handoff.cancel(to);
@@ -242,8 +242,7 @@ class PlayerDataHandoffTest {
 
     private void settleConcurrently() throws InterruptedException {
         CountDownLatch start = new CountDownLatch(1);
-        ExecutorService pool = Executors.newFixedThreadPool(2);
-        try {
+        try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
             for (int i = 0; i < 2; i++) {
                 pool.execute(() -> {
                     try {
@@ -256,7 +255,6 @@ class PlayerDataHandoffTest {
                 });
             }
             start.countDown();
-        } finally {
             pool.shutdown();
             assertTrue(pool.awaitTermination(30, TimeUnit.SECONDS), "both settles must finish");
         }
@@ -315,7 +313,7 @@ class PlayerDataHandoffTest {
     }
 
     @Test
-    void failedNoticeSurvivesARestart() throws Exception {
+    void failedNoticeSurvivesARestart() {
         handoff.enqueue(from, to);
         moves.markFailed(to, "test failure", "/backup/location");
         env.data().awaitPendingWrites();
@@ -332,7 +330,7 @@ class PlayerDataHandoffTest {
     }
 
     @Test
-    void unregisteringTheAccountDropsItsJobAndNotice() throws Exception {
+    void unregisteringTheAccountDropsItsJobAndNotice() {
         env.data().createPlayer(to, "hash", "203.0.113.9");
         handoff.enqueue(from, to);
         moves.markFailed(to, "test failure", "/backup/location");
