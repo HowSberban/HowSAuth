@@ -111,12 +111,6 @@ public final class PlayerDataMoves {
         return moves.get(target);
     }
 
-    /** 是否存在待结算作业（仅 PENDING）：进服结算的 O(1) 快路径 */
-    public boolean hasWork(UUID target) {
-        Move move = moves.get(target);
-        return move != null && move.state() == State.PENDING;
-    }
-
     /** 待通知的失败备份目录；无待通知时返回 null（空串表示没有备份路径） */
     public String noticeBackupPath(UUID target) {
         Move move = moves.get(target);

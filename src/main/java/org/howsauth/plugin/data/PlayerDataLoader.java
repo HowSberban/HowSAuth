@@ -42,6 +42,8 @@ final class PlayerDataLoader {
             for (PlayerData data : database.loadAllRows()) {
                 cache.load(data);
             }
+            // 先载入迁移作业再解除 fail-closed：否则玩家会在作业表尚未就绪时被放行，结算查不到作业
+            moves.load();
             loadFailed = false;
             if (Debug.on()) {
                 Debug.log("db", "load complete: %s accounts loaded", cache.size());
@@ -50,10 +52,7 @@ final class PlayerDataLoader {
             loadFailed = true;
             plugin.getLogger().severe(I18n.get("log.load_players_failed", e.getMessage()));
             scheduleRetry();
-            return;
         }
-        // 玩家数据就绪后再载入迁移作业：数据库故障期间玩家被 fail-closed 拒绝，作业无人消费，延后到恢复后的重试一并载入
-        moves.load();
     }
 
     /** 数据库恢复前的自动重试（10 秒周期，成功即停）；期间 isLoadFailed=true 拒绝新玩家进入 */

@@ -26,7 +26,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  *       不再使用标记文件；</li>
  *   <li><b>唯一同步屏障</b>：{@link #settleBeforeWorldLoad} 在服务端加载玩家数据之前执行，
  *       这是唯一会搬文件的地方。所有入队点都必须早于该玩家本连接的连接阶段事件
- *       （正版验证后由插件手动触发 pre-login），否则只能走 {@link #migrateNow} 显式结算；</li>
+ *       （正版验证后由插件手动触发 pre-login），否则只能显式调用结算；</li>
  *   <li><b>无后台线程</b>：不同玩家的结算在各自连接线程上并行执行，互不排队；
  *       单个玩家的文件锁冲突只影响他自己，不会拖住其他人；</li>
  *   <li><b>终态明确</b>：成功删除作业；文件搬不动则备份原数据并登记一次通知（FAILED）；
@@ -40,6 +40,8 @@ public final class PlayerDataHandoff {
     private static final long DEFAULT_SETTLE_WINDOW_MS = 1500L;
     /** 基础失败告警限流：连续失败时每 10 次补一条，避免刷屏 */
     private static final int INFRA_WARN_EVERY = 10;
+    /** 等待同一目标另一次结算的上限余量：结算本身受 settleWindowMs 约束 */
+    private static final long CLAIM_WAIT_MARGIN_MS = 5_000L;
 
     private final HowSAuth plugin;
     private final PlayerFiles files;
@@ -69,20 +71,12 @@ public final class PlayerDataHandoff {
     }
 
     /**
-     * 入队并立即结算（用于"入队发生在玩家 pre-login 之后"的场景，如配置阶段 Dialog 覆盖选择）。
+     * 结算一次交接（连接阶段事件调用，服务端尚未加载玩家数据）。
+     * 只在存在 PENDING 作业时工作；没有作业时是一次哈希查表，不碰磁盘和数据库。
      * @return true 表示文件已全部就位
      */
-    public boolean migrateNow(UUID fromUuid, UUID toUuid) {
-        enqueue(fromUuid, toUuid);
-        return settle(toUuid);
-    }
-
-    /**
-     * 玩家进服前结算其交接（连接阶段事件调用，服务端尚未加载玩家数据）。
-     * 只在存在作业时工作；没有作业时是一次哈希查表，不碰磁盘和数据库。
-     */
-    public void settleBeforeWorldLoad(UUID target) {
-        settle(target);
+    public boolean settleBeforeWorldLoad(UUID target) {
+        return settle(target);
     }
 
     /** 注销：丢弃该 UUID 的作业，避免同名重新注册继承旧数据 */
@@ -107,29 +101,18 @@ public final class PlayerDataHandoff {
         }
     }
 
-    /** 诊断：待交接/失败作业数 */
-    public int pendingCount() {
-        return data.moves().pendingCount();
-    }
-
-    public int failedCount() {
-        return data.moves().failedCount();
-    }
-
-    /** 测试注入结算预算（生产默认见 {@link #DEFAULT_SETTLE_WINDOW_MS}） */
-    void settleWindowMs(long millis) {
-        this.settleWindowMs = Math.max(0L, millis);
-    }
-
     // ===== 内部 =====
 
     private boolean settle(UUID target) {
+        // 热路径快判：绝大多数登录没有作业，避免为每次连接创建 future 与 claim
+        PlayerDataMoves.Move pending = data.moves().get(target);
+        if (pending == null || pending.state() != PlayerDataMoves.State.PENDING) return false;
         CompletableFuture<Boolean> mine = new CompletableFuture<>();
         CompletableFuture<Boolean> running = claims.putIfAbsent(target, mine);
         if (running != null) {
             // 同一目标的另一次结算正在进行：等它的结论，不重复搬文件/备份
             try {
-                return running.get(settleWindowMs + 5_000L, TimeUnit.MILLISECONDS);
+                return running.get(settleWindowMs + CLAIM_WAIT_MARGIN_MS, TimeUnit.MILLISECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 return false;

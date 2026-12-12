@@ -193,8 +193,8 @@ public final class AuthManager {
                 + " pendingDatDelete=" + sessions.pendingDatDeleteCount() + " failedAttempts=" + failProtection.failureCount());
         lines.add("  pending markers: invulnerable=" + sessions.invulnerablePendingCount()
                 + " spectator=" + sessions.spectatorPendingCount() + " loginTimeout=" + sessions.loginTimeoutStartedCount());
-        lines.add("  data handoff: pending=" + dataHandoff.pendingCount()
-                + " failed=" + dataHandoff.failedCount());
+        lines.add("  data handoff: pending=" + dataManager.moves().pendingCount()
+                + " failed=" + dataManager.moves().failedCount());
         for (Player player : Bukkit.getOnlinePlayers()) {
             UUID uuid = player.getUniqueId();
             lines.add("  " + player.getName() + "(" + Debug.shortId(uuid) + ")"

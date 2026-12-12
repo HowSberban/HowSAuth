@@ -208,19 +208,29 @@ public final class PlayerFiles {
             File dir = new File(worldRoot, file.dir());
             if (!dir.isDirectory()) continue; // 目录不存在：该文件无需搬移
             File src = new File(dir, fromUuid + file.ext());
-            if (!src.isFile()) continue;      // 已搬完或本来就没有
             File dst = new File(dir, toUuid + file.ext());
-            // 崩溃残留的临时文件：直接覆盖
             File tmp = new File(dir, toUuid + file.ext() + TEMP_SUFFIX);
+            if (!src.isFile()) {
+                // 已搬完或本来就没有：顺手清掉上次中断留下的临时副本
+                deleteQuietly(tmp);
+                continue;
+            }
             while (true) {
                 try {
-                    java.nio.file.Files.copy(src.toPath(), tmp.toPath(),
-                            java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-                    java.nio.file.Files.move(tmp.toPath(), dst.toPath(),
-                            java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-                    if (!src.delete() && src.exists()) {
-                        // 目标已就位；源删不掉只留下重复副本，不影响玩家数据
-                        plugin.getLogger().warning(I18n.get("log.migrate_source_delete_failed", src.getAbsolutePath()));
+                    if (!dst.isFile()) {
+                        // 目标不存在（升级到新正版 UUID 的常见路径）：直接原子移动，无需复制
+                        java.nio.file.Files.move(src.toPath(), dst.toPath());
+                        deleteQuietly(tmp);
+                    } else {
+                        // 目标已有数据：先写临时副本再替换，源文件在替换成功前始终保留
+                        java.nio.file.Files.copy(src.toPath(), tmp.toPath(),
+                                java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                        java.nio.file.Files.move(tmp.toPath(), dst.toPath(),
+                                java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                        if (!src.delete() && src.exists()) {
+                            // 目标已就位；源删不掉只留下重复副本，不影响玩家数据
+                            plugin.getLogger().warning(I18n.get("log.migrate_source_delete_failed", src.getAbsolutePath()));
+                        }
                     }
                     break;
                 } catch (IOException e) {

@@ -73,7 +73,8 @@ class PlayerDataHandoffTest {
 
     @Test
     void successfulHandoffMovesFilesAndClearsTheJob() throws Exception {
-        assertTrue(handoff.migrateNow(from, to), "the migration must report success");
+        handoff.enqueue(from, to);
+        assertTrue(handoff.settleBeforeWorldLoad(to), "the migration must report success");
 
         assertMigrated();
         assertNull(moves.get(to), "a completed handoff must leave no job behind");
@@ -94,7 +95,8 @@ class PlayerDataHandoffTest {
     void handoffReplacesAnExistingTargetFile() throws Exception {
         Files.writeString(files.dat(to), "old-premium-data");
 
-        assertTrue(handoff.migrateNow(from, to));
+        handoff.enqueue(from, to);
+        assertTrue(handoff.settleBeforeWorldLoad(to));
 
         assertEquals("dat", Files.readString(files.dat(to)), "the offline data must take the target's place");
     }
@@ -103,8 +105,8 @@ class PlayerDataHandoffTest {
     @Test
     void enqueueThenSettleBeforeJoinMovesTheFiles() throws Exception {
         handoff.enqueue(from, to);
-        assertTrue(moves.hasWork(to), "the enqueued job must be visible before settling");
-
+        assertEquals(PlayerDataMoves.State.PENDING, moves.get(to).state(),
+                "the enqueued job must be visible before settling");
 
         handoff.settleBeforeWorldLoad(to);
 
@@ -132,8 +134,9 @@ class PlayerDataHandoffTest {
     @Test
     void stuckTargetIsBackedUpAndNotified() throws Exception {
         files.blockTarget(to);
+        handoff.enqueue(from, to);
 
-        assertFalse(handoff.migrateNow(from, to), "a blocked target must fail the handoff");
+        assertFalse(handoff.settleBeforeWorldLoad(to), "a blocked target must fail the handoff");
 
         PlayerDataMoves.Move move = moves.get(to);
         assertNotNull(move, "the failed job must be kept for the notice and diagnostics");
@@ -153,7 +156,8 @@ class PlayerDataHandoffTest {
     @Test
     void failedJobIsNeverRetriedByLaterJoins() throws Exception {
         files.blockTarget(to);
-        assertFalse(handoff.migrateNow(from, to));
+        handoff.enqueue(from, to);
+        assertFalse(handoff.settleBeforeWorldLoad(to));
         files.unblockTarget(to);
 
         handoff.settleBeforeWorldLoad(to);
@@ -168,7 +172,6 @@ class PlayerDataHandoffTest {
     void blockedJobIsTerminalAndDoesNotNotify() throws Exception {
         handoff.enqueue(from, to);
         moves.markBlocked(to, "world root unresolved");
-        assertFalse(moves.hasWork(to), "a blocked job must not be retried after the player entered");
         assertNull(moves.noticeBackupPath(to), "infrastructure problems must not notify the player");
 
         handoff.settleBeforeWorldLoad(to);
